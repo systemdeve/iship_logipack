@@ -214,17 +214,17 @@ function buildTabs() {
 }
 
 // ---------- Purchase orders ----------
-const FLOW = { "Material Supply": [], "Production": ["Design", "Production"], "Creform": DEPTS.filter(d => d !== "Production") };
+const FLOW = { "Material Supply": [], "Production": ["Design", "Production"], "Creform": ["Design", "Production"] };
 const HINT = {
   "Material Supply": "No department approval is needed.",
   "Production": "Design approves first, then Production approves (Production can add remarks).",
-  "Creform": "Needs approval from Logistics, Sales and Marketing, Design, QA, Impex, Accounting, HR and IT."
+  "Creform": "Same as Production: Design approves first, then Production approves (Production can add remarks)."
 };
 $("n-ty").onchange = () => $("n-hint").textContent = HINT[$("n-ty").value];
 $("n-hint").textContent = HINT[$("n-ty").value];
 const req = p => FLOW[p.type] || FLOW.Creform;
 const apv = (p, d) => p.reviews?.[d]?.status === "Approved";
-const waiting = (p, d) => p.type === "Production" && d === "Production" && !apv(p, "Design");
+const waiting = (p, d) => ["Production", "Creform"].includes(p.type || "Creform") && d === "Production" && !apv(p, "Design");
 const canAct = (p, d) => req(p).includes(d) && !apv(p, d) && !waiting(p, d);
 const sum = p => { const it = p.items || []; return it.length + (it.length === 1 ? " item" : " items") + " · " + it.reduce((a, x) => a + (Number(x.qty) || 0), 0) + " pcs"; };
 const overall = p => { const q = req(p); if (!q.length) return "No approval needed"; return q.every(d => apv(p, d)) ? "Approved" : "Pending"; };
