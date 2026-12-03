@@ -136,7 +136,7 @@ service cloud.firestore { match /databases/{db}/documents {
           <div><label>Full name</label><input id="u-nm"></div>
           <div><label>Username (letters, numbers, . _ -)</label><input id="u-em" type="text" autocapitalize="none" spellcheck="false"></div>
           <div><label>Department</label><select id="u-dp"></select></div>
-          <div><label>Temporary password (min 6)</label><input id="u-pw" type="text"></div>
+          <div><label>Password (min 6) - only IT can change it</label><input id="u-pw" type="text"></div>
         </div>
         <div class="err" id="uerr"></div><button id="u-save">Create account</button>
       </div>
