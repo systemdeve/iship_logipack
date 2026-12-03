@@ -77,6 +77,7 @@ service cloud.firestore { match /databases/{db}/documents {
                   allow update: if ok(); }
   match /deliveries/{d}{ allow read: if ok();
                          allow create, update, delete: if ok() && me().dept=='Logistics'; }
+  match /credentials/{u}{ allow read, write: if ok() && me().dept=='IT'; }
 }}
 -->
 
@@ -138,7 +139,8 @@ service cloud.firestore { match /databases/{db}/documents {
         </div>
         <div class="err" id="uerr"></div><button id="u-save">Create account</button>
       </div>
-      <div id="ulist"></div>
+      <div class="card" style="overflow-x:auto"><b>Accounts</b>
+        <table class="tbl" style="min-width:780px;margin-top:8px"><thead><tr><th>Name</th><th>Username</th><th>Department</th><th>Password</th><th>Status</th><th>Actions</th></tr></thead><tbody id="ulist"></tbody></table></div>
     </div>
     <div id="v-del" class="hide">
       <div class="card"><b>Add Delivery</b>
@@ -440,22 +442,87 @@ $("u-save").onclick = async () => {
   if (!/^[a-z0-9._-]{3,30}$/.test(username)) { er.textContent = "Username: 3-30 characters, letters, numbers, . _ - only (no spaces or @)."; return; }
   const email = toEmail(username);
   // Secondary app so IT stays signed in while the new account is created
-  const sec = firebase.apps.find(a => a.name === "sec") || firebase.initializeApp(FIREBASE_CONFIG, "sec");
+  const sec = secApp();
   try {
     const cred = await sec.auth().createUserWithEmailAndPassword(email, pw);
     await sec.auth().signOut();
     await db.collection("users").doc(cred.user.uid).set({ name, username, email, dept: $("u-dp").value, active: true, createdBy: me.uid });
+    await db.collection("credentials").doc(cred.user.uid).set({ password: pw });
     ["u-nm", "u-em", "u-pw"].forEach(k => $(k).value = "");
   } catch (e) { er.textContent = e.message; }
 };
+const secApp = () => firebase.apps.find(a => a.name === "sec") || firebase.initializeApp(FIREBASE_CONFIG, "sec");
+let usersList = [], creds = {}, shownPw = new Set();
 function startUsers() {
-  unsubUsers = db.collection("users").onSnapshot(s => {
-    const nm = d => String(d.data().name || d.data().username || d.data().email || "");
-    $("ulist").innerHTML = s.docs.slice().sort((a, b) => nm(a).localeCompare(nm(b))).map(d => { const u = d.data();
-      return `<div class="card row"><div><b>${esc(u.name || u.username || u.email || d.id)}</b> <span class="chip Pending">${esc(u.dept)}</span><div class="mu">@${esc(u.username || u.email)}${u.active ? "" : " · disabled"}</div></div>
-      <div class="row">${d.id === me.uid ? "" : `<button class="${u.active ? "no" : "ok"}" data-t="${d.id}" data-a="${u.active}">${u.active ? "Disable" : "Enable"}</button>`}</div></div>`; }).join("");
-    $("ulist").querySelectorAll("[data-t]").forEach(b => b.onclick = () => db.collection("users").doc(b.dataset.t).update({ active: b.dataset.a !== "true" }));
-  }, e => $("ulist").innerHTML = `<p class="err">Cannot load users: ${esc(e.message)}</p>`);
+  const u1 = db.collection("users").onSnapshot(s => { usersList = s.docs.map(d => ({ id: d.id, ...d.data() })); renderUsers(); },
+    e => $("ulist").innerHTML = `<tr><td colspan="6" class="err">Cannot load users: ${esc(e.message)}</td></tr>`);
+  const u2 = db.collection("credentials").onSnapshot(s => { creds = {}; s.docs.forEach(d => creds[d.id] = d.data().password); renderUsers(); }, () => {});
+  unsubUsers = () => { u1(); u2(); };
+}
+function renderUsers() {
+  const nm = u => String(u.name || u.username || u.email || "");
+  $("ulist").innerHTML = usersList.length ? usersList.slice().sort((a, b) => nm(a).localeCompare(nm(b))).map(u => {
+    const pw = creds[u.id], shown = shownPw.has(u.id), self = u.id === me.uid;
+    return `<tr><td><b>${esc(nm(u) || u.id)}</b></td><td>${esc(u.username || u.email || "-")}</td><td>${esc(u.dept)}</td>
+      <td>${pw ? `<code>${shown ? esc(pw) : "••••••••"}</code> <button class="g" data-p="${u.id}" style="padding:3px 9px">${shown ? "Hide" : "Show"}</button>` : `<span class="mu">Not stored</span>`}</td>
+      <td><span class="chip ${u.active ? "Approved" : "Rejected"}">${u.active ? "Active" : "Disabled"}</span></td>
+      <td><div class="row" style="justify-content:flex-start;gap:6px"><button class="g" data-e="${u.id}">Edit</button>${self ? "" : `<button class="g" data-t="${u.id}" data-a="${u.active}">${u.active ? "Disable" : "Enable"}</button><button class="no" data-d="${u.id}">Delete</button>`}</div></td></tr>`;
+  }).join("") : `<tr><td colspan="6" class="mu">No accounts.</td></tr>`;
+  const L = $("ulist");
+  L.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { shownPw.has(b.dataset.p) ? shownPw.delete(b.dataset.p) : shownPw.add(b.dataset.p); renderUsers(); });
+  L.querySelectorAll("[data-t]").forEach(b => b.onclick = () => db.collection("users").doc(b.dataset.t).update({ active: b.dataset.a !== "true" }));
+  L.querySelectorAll("[data-e]").forEach(b => b.onclick = () => editUser(b.dataset.e));
+  L.querySelectorAll("[data-d]").forEach(b => b.onclick = () => delUser(b.dataset.d));
+}
+function editUser(id) {
+  const u = usersList.find(x => x.id === id), c = $("cfm"), self = id === me.uid;
+  c.innerHTML = `<b>Edit account</b><p class="mu">Username: ${esc(u.username || u.email)} (cannot be changed)</p>
+    <label>Full name</label><input id="e-nm" value="${esc(u.name || "")}">
+    <label>Department</label><select id="e-dp" ${self ? "disabled" : ""}>${DEPTS.map(d => `<option${d === u.dept ? " selected" : ""}>${d}</option>`).join("")}</select>
+    <label>New password (leave blank to keep the current one)</label><input id="e-pw" type="text" autocomplete="off">
+    <div class="err" id="eerr"></div>
+    <div class="row" style="justify-content:flex-end"><button class="g" id="e-no">Cancel</button><button id="e-yes">Save changes</button></div>`;
+  $("e-no").onclick = () => c.close();
+  $("e-yes").onclick = async () => {
+    const name = $("e-nm").value.trim(), pw = $("e-pw").value, er = $("eerr"); er.textContent = "";
+    if (!name) { er.textContent = "Name is required."; return; }
+    if (pw && pw.length < 6) { er.textContent = "Password must be at least 6 characters."; return; }
+    if (pw && !creds[id]) { er.textContent = "This account's current password is not stored, so it can't be changed here. Change it in Firebase Authentication."; return; }
+    $("e-yes").disabled = true;
+    try {
+      if (pw) {
+        const sec = secApp(), cr = await sec.auth().signInWithEmailAndPassword(u.email, creds[id]);
+        await cr.user.updatePassword(pw); await sec.auth().signOut();
+        await db.collection("credentials").doc(id).set({ password: pw });
+      }
+      await db.collection("users").doc(id).update(self ? { name } : { name, dept: $("e-dp").value });
+      c.close();
+    } catch (e) { er.textContent = e.message; $("e-yes").disabled = false; }
+  };
+  c.showModal();
+}
+function delUser(id) {
+  const u = usersList.find(x => x.id === id), c = $("cfm");
+  c.innerHTML = `<b>Delete this account?</b>
+    <p>${esc(u.name || u.username || u.email)} (${esc(u.username || u.email)}) will be removed and can no longer sign in.</p>
+    <div class="err" id="xerr"></div>
+    <div class="row" style="justify-content:flex-end"><button class="g" id="x-no">Cancel</button><button class="no" id="x-yes">Yes, delete</button></div>`;
+  $("x-no").onclick = () => c.close();
+  $("x-yes").onclick = async () => {
+    $("x-yes").disabled = true;
+    let manual = false;
+    try {
+      if (creds[id]) {
+        try { const sec = secApp(), cr = await sec.auth().signInWithEmailAndPassword(u.email, creds[id]); await cr.user.delete(); }
+        catch (e) { manual = true; }
+      } else manual = true;
+      await db.collection("users").doc(id).delete();
+      await db.collection("credentials").doc(id).delete().catch(() => {});
+      c.close();
+      if (manual) alert("The profile was deleted and the user can no longer use the system. Also remove their sign-in in Firebase console → Authentication → Users.");
+    } catch (e) { $("xerr").textContent = e.message; $("x-yes").disabled = false; }
+  };
+  c.showModal();
 }
 </script>
 </body>
