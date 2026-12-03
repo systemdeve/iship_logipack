@@ -142,6 +142,7 @@ auth.onAuthStateChanged(async u => {
   me = { uid: u.uid, ...snap.data() };
   $("login").classList.add("hide"); $("app").classList.remove("hide");
   $("who").textContent = me.name + " · " + me.dept;
+  tab = me.dept === "IT" ? "users" : me.dept === "Sales and Marketing" ? "po" : "po";
   buildTabs(); startPO(); if (me.dept === "IT") startUsers();
 });
 
@@ -149,7 +150,7 @@ auth.onAuthStateChanged(async u => {
 function buildTabs() {
   const t = [["po", "PO Review"]];
   if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
-  if (me.dept === "IT") t.push(["users", "User Accounts"]);
+  if (me.dept === "IT") t.unshift(["users", "User Accounts"]);
   $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
   ["po", "new", "users"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
