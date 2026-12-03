@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iShip Logipack – PO Review</title>
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--tx:#18212f;--mu:#64708a;--bd:#dde2ea;--pr:#0b5fff;--ok:#12805c;--no:#c62828;--wa:#b26a00}
+@media(prefers-color-scheme:dark){:root{--bg:#10151e;--card:#182030;--tx:#e8edf6;--mu:#93a0b8;--bd:#2a364d;--pr:#5b8cff;--ok:#3ecf9a;--no:#ff7b7b;--wa:#ffb84d}}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;justify-content:space-between;align-items:center;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--bd);flex-wrap:wrap;gap:8px}
+h1{font-size:18px;margin:0}h1 span{color:var(--pr)}
+main{max-width:1000px;margin:20px auto;padding:0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-bottom:12px}
+input,select,textarea{width:100%;padding:9px;border:1px solid var(--bd);border-radius:7px;background:var(--bg);color:var(--tx);font:inherit;margin:4px 0 10px}
+label{font-size:13px;color:var(--mu)}
+button{padding:9px 14px;border:0;border-radius:7px;background:var(--pr);color:#fff;font:inherit;cursor:pointer}
+button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}button.ok{background:var(--ok)}button.no{background:var(--no)}button.wa{background:var(--wa)}
+.tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}.tabs button.on{background:var(--pr);color:#fff}.tabs button:not(.on){background:var(--card);color:var(--tx);border:1px solid var(--bd)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.chip{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;border:1px solid currentColor}
+.Approved{color:var(--ok)}.Rejected{color:var(--no)}.Pending{color:var(--mu)}.Changes{color:var(--wa)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.mu{color:var(--mu);font-size:13px}.err{color:var(--no);font-size:13px;min-height:18px}
+#login{max-width:360px;margin:12vh auto}
+dialog{border:1px solid var(--bd);border-radius:12px;background:var(--card);color:var(--tx);max-width:640px;width:94%;padding:20px}
+dialog::backdrop{background:#0008}
+.hide{display:none}
+</style>
+</head>
+<body>
+<!--
+FIREBASE SETUP (one time):
+1. console.firebase.google.com → create project → Build → Authentication → enable Email/Password.
+2. Build → Firestore Database → create. Paste the rules from README section below (Rules tab).
+3. Project settings → Your apps → Web app → copy config into FIREBASE_CONFIG below.
+4. Create the FIRST IT account manually: Authentication → Add user. Then Firestore → collection "users" → document ID = that user's UID with fields:
+   name (string), email (string), dept = "IT", active = true
+   After that, IT creates everyone else from inside the app.
+
+FIRESTORE RULES:
+rules_version='2';
+service cloud.firestore { match /databases/{db}/documents {
+  function me(){return get(/databases/$(db)/documents/users/$(request.auth.uid)).data;}
+  function ok(){return request.auth!=null && me().active==true;}
+  match /users/{u}{ allow read: if request.auth!=null && (request.auth.uid==u || me().dept=='IT');
+                    allow write: if ok() && me().dept=='IT'; }
+  match /pos/{p}{ allow read: if ok();
+                  allow create: if ok() && me().dept=='Sales and Marketing';
+                  allow update: if ok(); }
+}}
+-->
+
+<section id="login" class="card">
+  <h1>iShip <span>Logipack</span></h1>
+  <p class="mu">Purchase Order Review. Sign in with the account created by IT.</p>
+  <label>Email</label><input id="em" type="email" autocomplete="username">
+  <label>Password</label><input id="pw" type="password" autocomplete="current-password">
+  <div class="err" id="lerr"></div>
+  <button id="lbtn" style="width:100%">Sign in</button>
+  <p class="mu">No account? Contact the IT department.</p>
+</section>
+
+<div id="app" class="hide">
+  <header>
+    <h1>iShip <span>Logipack</span></h1>
+    <div class="row"><span id="who" class="mu"></span><button class="g" id="out">Sign out</button></div>
+  </header>
+  <main>
+    <div class="tabs" id="tabs"></div>
+    <div id="v-po">
+      <div class="row" style="margin-bottom:10px"><b>Purchase Orders</b>
+        <select id="flt" style="width:auto"><option>All</option><option>Pending</option><option>Approved</option><option>Rejected</option><option>Changes</option><option>Needs my review</option></select></div>
+      <div id="polist"></div>
+    </div>
+    <div id="v-new" class="hide card">
+      <b>New Purchase Order</b>
+      <div class="grid" style="margin-top:10px">
+        <div><label>PO number</label><input id="n-po"></div>
+        <div><label>Customer</label><input id="n-cu"></div>
+        <div><label>Amount</label><input id="n-am" type="number" min="0"></div>
+        <div><label>Currency</label><select id="n-cc"><option>USD</option><option>PHP</option><option>EUR</option><option>SGD</option></select></div>
+        <div><label>Delivery date</label><input id="n-dd" type="date"></div>
+      </div>
+      <label>Description / items</label><textarea id="n-ds" rows="3"></textarea>
+      <div class="err" id="nerr"></div><button id="n-save">Submit for review</button>
+    </div>
+    <div id="v-users" class="hide">
+      <div class="card"><b>Create account</b>
+        <div class="grid" style="margin-top:10px">
+          <div><label>Full name</label><input id="u-nm"></div>
+          <div><label>Email</label><input id="u-em" type="email"></div>
+          <div><label>Department</label><select id="u-dp"></select></div>
+          <div><label>Temporary password (min 6)</label><input id="u-pw" type="text"></div>
+        </div>
+        <div class="err" id="uerr"></div><button id="u-save">Create account</button>
+      </div>
+      <div id="ulist"></div>
+    </div>
+  </main>
+</div>
+
+<dialog id="dlg"></dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-auth-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDh7KmQ7aOxyAUITFcWEc0Xhx2Q9z2Gbtw",
+  authDomain: "ishiplogipack.firebaseapp.com",
+  projectId: "ishiplogipack",
+  storageBucket: "ishiplogipack.firebasestorage.app",
+  messagingSenderId: "606633724142",
+  appId: "1:606633724142:web:7eb179182e4f3d240f8bff"
+};
+const DEPTS = ["Logistics","Sales and Marketing","Design","QA","Impex","Accounting","HR","IT"];
+firebase.initializeApp(FIREBASE_CONFIG);
+const auth = firebase.auth(), db = firebase.firestore();
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let me = null, pos = [], unsubPO = null, unsubUsers = null, tab = "po";
+
+// ---------- Auth (login only, no registration) ----------
+$("lbtn").onclick = async () => {
+  $("lerr").textContent = "";
+  try { await auth.signInWithEmailAndPassword($("em").value.trim(), $("pw").value); }
+  catch (e) { $("lerr").textContent = "Invalid email or password."; }
+};
+$("pw").onkeydown = e => { if (e.key === "Enter") $("lbtn").click(); };
+$("out").onclick = () => auth.signOut();
+
+auth.onAuthStateChanged(async u => {
+  if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers();
+  if (!u) { me = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
+  const snap = await db.collection("users").doc(u.uid).get();
+  if (!snap.exists || !snap.data().active) {
+    await auth.signOut();
+    $("lerr").textContent = "Your account is not active. Contact IT.";
+    return;
+  }
+  me = { uid: u.uid, ...snap.data() };
+  $("login").classList.add("hide"); $("app").classList.remove("hide");
+  $("who").textContent = me.name + " · " + me.dept;
+  buildTabs(); startPO(); if (me.dept === "IT") startUsers();
+});
+
+// ---------- Tabs ----------
+function buildTabs() {
+  const t = [["po", "PO Review"]];
+  if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
+  if (me.dept === "IT") t.push(["users", "User Accounts"]);
+  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("");
+  $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
+  ["po", "new", "users"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+}
+
+// ---------- Purchase orders ----------
+const overall = p => {
+  const r = p.reviews || {}, v = DEPTS.map(d => r[d]?.status);
+  if (v.includes("Rejected")) return "Rejected";
+  if (v.every(s => s === "Approved")) return "Approved";
+  if (v.includes("Changes")) return "Changes";
+  return "Pending";
+};
+function startPO() {
+  unsubPO = db.collection("pos").orderBy("createdAt", "desc").onSnapshot(s => {
+    pos = s.docs.map(d => ({ id: d.id, ...d.data() })); renderPO();
+    if ($("dlg").open && $("dlg").dataset.id) openPO($("dlg").dataset.id, true);
+  }, e => $("polist").innerHTML = `<p class="err">${esc(e.message)}</p>`);
+}
+$("flt").onchange = () => renderPO();
+function renderPO() {
+  const f = $("flt").value;
+  const list = pos.filter(p => f === "All" ? true : f === "Needs my review" ? !(p.reviews || {})[me.dept] : overall(p) === f);
+  $("polist").innerHTML = list.length ? list.map(p => {
+    const o = overall(p), n = DEPTS.filter(d => p.reviews?.[d]?.status === "Approved").length;
+    return `<div class="card row" style="cursor:pointer" data-id="${p.id}">
+      <div><b>${esc(p.poNumber)}</b> · ${esc(p.customer)}<div class="mu">${esc(p.currency)} ${Number(p.amount).toLocaleString()} · Delivery ${esc(p.deliveryDate)}</div></div>
+      <div><span class="chip ${o}">${o === "Changes" ? "Changes requested" : o}</span> <span class="mu">${n}/${DEPTS.length}</span></div></div>`;
+  }).join("") : `<p class="mu">No purchase orders.</p>`;
+  $("polist").querySelectorAll("[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
+}
+function openPO(id, keep) {
+  const p = pos.find(x => x.id === id); if (!p) return;
+  const mine = p.reviews?.[me.dept], d = $("dlg"); d.dataset.id = id;
+  d.innerHTML = `<div class="row"><b>${esc(p.poNumber)} · ${esc(p.customer)}</b><button class="g" id="cl">Close</button></div>
+    <p class="mu">${esc(p.currency)} ${Number(p.amount).toLocaleString()} · Delivery ${esc(p.deliveryDate)} · Created by ${esc(p.createdByName)}</p>
+    <p>${esc(p.description)}</p><b>Department reviews</b>
+    ${DEPTS.map(x => { const r = p.reviews?.[x]; return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--bd)">
+      <span>${x}${r?.comment ? `<div class="mu">${esc(r.comment)} — ${esc(r.by)}</div>` : ""}</span>
+      <span class="chip ${r?.status || "Pending"}">${r ? (r.status === "Changes" ? "Changes requested" : r.status) : "Pending"}</span></div>`; }).join("")}
+    <h4 style="margin-bottom:4px">Your review (${esc(me.dept)})</h4>
+    <textarea id="rc" rows="2" placeholder="Comment (required for reject / changes)">${esc(mine?.comment || "")}</textarea>
+    <div class="row" style="justify-content:flex-start"><button class="ok" data-s="Approved">Approve</button><button class="wa" data-s="Changes">Request changes</button><button class="no" data-s="Rejected">Reject</button></div>
+    <div class="err" id="rerr"></div>`;
+  $("cl").onclick = () => { d.dataset.id = ""; d.close(); };
+  d.querySelectorAll("[data-s]").forEach(b => b.onclick = async () => {
+    const c = $("rc").value.trim();
+    if (b.dataset.s !== "Approved" && !c) { $("rerr").textContent = "Please add a comment."; return; }
+    try {
+      await db.collection("pos").doc(id).update({
+        ["reviews." + me.dept]: { status: b.dataset.s, comment: c, by: me.name, uid: me.uid, at: firebase.firestore.FieldValue.serverTimestamp() }
+      });
+    } catch (e) { $("rerr").textContent = e.message; }
+  });
+  if (!keep || !d.open) d.showModal();
+}
+$("n-save").onclick = async () => {
+  const v = k => $(k).value.trim(), er = $("nerr"); er.textContent = "";
+  if (!v("n-po") || !v("n-cu") || !v("n-am") || !v("n-dd")) { er.textContent = "Fill in PO number, customer, amount and delivery date."; return; }
+  try {
+    await db.collection("pos").add({
+      poNumber: v("n-po"), customer: v("n-cu"), amount: Number(v("n-am")), currency: $("n-cc").value,
+      deliveryDate: v("n-dd"), description: v("n-ds"), reviews: {},
+      createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    ["n-po", "n-cu", "n-am", "n-dd", "n-ds"].forEach(k => $(k).value = "");
+    tab = "po"; buildTabs();
+  } catch (e) { er.textContent = e.message; }
+};
+
+// ---------- IT: user management ----------
+$("u-dp").innerHTML = DEPTS.map(d => `<option>${d}</option>`).join("");
+$("u-save").onclick = async () => {
+  const er = $("uerr"); er.textContent = "";
+  const name = $("u-nm").value.trim(), email = $("u-em").value.trim(), pw = $("u-pw").value;
+  if (!name || !email || pw.length < 6) { er.textContent = "Name, email and a 6+ character password are required."; return; }
+  // Secondary app so IT stays signed in while the new account is created
+  const sec = firebase.apps.find(a => a.name === "sec") || firebase.initializeApp(FIREBASE_CONFIG, "sec");
+  try {
+    const cred = await sec.auth().createUserWithEmailAndPassword(email, pw);
+    await sec.auth().signOut();
+    await db.collection("users").doc(cred.user.uid).set({ name, email, dept: $("u-dp").value, active: true, createdBy: me.uid });
+    ["u-nm", "u-em", "u-pw"].forEach(k => $(k).value = "");
+  } catch (e) { er.textContent = e.message; }
+};
+function startUsers() {
+  unsubUsers = db.collection("users").orderBy("name").onSnapshot(s => {
+    $("ulist").innerHTML = s.docs.map(d => { const u = d.data();
+      return `<div class="card row"><div><b>${esc(u.name)}</b> <span class="chip Pending">${esc(u.dept)}</span><div class="mu">${esc(u.email)}${u.active ? "" : " · disabled"}</div></div>
+      <div class="row"><button class="g" data-r="${esc(u.email)}">Send password reset</button>
+      ${d.id === me.uid ? "" : `<button class="${u.active ? "no" : "ok"}" data-t="${d.id}" data-a="${u.active}">${u.active ? "Disable" : "Enable"}</button>`}</div></div>`; }).join("");
+    $("ulist").querySelectorAll("[data-r]").forEach(b => b.onclick = async () => { await auth.sendPasswordResetEmail(b.dataset.r); b.textContent = "Sent"; });
+    $("ulist").querySelectorAll("[data-t]").forEach(b => b.onclick = () => db.collection("users").doc(b.dataset.t).update({ active: b.dataset.a !== "true" }));
+  });
+}
+</script>
+</body>
+</html>
