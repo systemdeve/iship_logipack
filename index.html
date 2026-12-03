@@ -480,6 +480,7 @@ function editUser(id) {
   c.innerHTML = `<b>Edit account</b><p class="mu">Username: ${esc(u.username || u.email)} (cannot be changed)</p>
     <label>Full name</label><input id="e-nm" value="${esc(u.name || "")}">
     <label>Department</label><select id="e-dp" ${self ? "disabled" : ""}>${DEPTS.map(d => `<option${d === u.dept ? " selected" : ""}>${d}</option>`).join("")}</select>
+    ${creds[id] ? "" : `<label>Current password (not stored yet - enter it once so it can be changed)</label><input id="e-cur" type="text" autocomplete="off">`}
     <label>New password (leave blank to keep the current one)</label><input id="e-pw" type="text" autocomplete="off">
     <div class="err" id="eerr"></div>
     <div class="row" style="justify-content:flex-end"><button class="g" id="e-no">Cancel</button><button id="e-yes">Save changes</button></div>`;
@@ -488,17 +489,19 @@ function editUser(id) {
     const name = $("e-nm").value.trim(), pw = $("e-pw").value, er = $("eerr"); er.textContent = "";
     if (!name) { er.textContent = "Name is required."; return; }
     if (pw && pw.length < 6) { er.textContent = "Password must be at least 6 characters."; return; }
-    if (pw && !creds[id]) { er.textContent = "This account's current password is not stored, so it can't be changed here. Change it in Firebase Authentication."; return; }
+    const cur = creds[id] || ($("e-cur") ? $("e-cur").value : "");
+    if (pw && !cur) { er.textContent = "Enter this account's current password first (it is not stored yet)."; return; }
     $("e-yes").disabled = true;
     try {
-      if (pw) {
-        const sec = secApp(), cr = await sec.auth().signInWithEmailAndPassword(u.email, creds[id]);
-        await cr.user.updatePassword(pw); await sec.auth().signOut();
-        await db.collection("credentials").doc(id).set({ password: pw });
+      if (pw || (!creds[id] && cur)) {
+        const sec = secApp(), cr = await sec.auth().signInWithEmailAndPassword(u.email, cur);
+        if (pw) await cr.user.updatePassword(pw);
+        await sec.auth().signOut();
+        await db.collection("credentials").doc(id).set({ password: pw || cur });
       }
       await db.collection("users").doc(id).update(self ? { name } : { name, dept: $("e-dp").value });
       c.close();
-    } catch (e) { er.textContent = e.message; $("e-yes").disabled = false; }
+    } catch (e) { er.textContent = ["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found", "auth/invalid-login-credentials"].includes(e.code) ? "The current password is incorrect." : e.message; $("e-yes").disabled = false; }
   };
   c.showModal();
 }
