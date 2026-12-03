@@ -218,8 +218,7 @@ service cloud.firestore {
     </div>
     <div id="v-draw" class="hide">
       <div class="row" style="margin-bottom:10px;justify-content:flex-start"><b id="w-head">For Drawing</b>
-        <input id="w-search" type="search" placeholder="Search PO #, customer, item, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
-        <select id="w-flt" style="width:auto;margin:0"><option>Pending</option><option>Approved</option><option>All</option></select></div>
+        <input id="w-search" type="search" placeholder="Search PO #, customer, item, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0"></div>
       <div class="err" id="werr"></div>
       <div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Delivery date</th><th>Status</th><th id="w-dh">Design remarks</th><th>Remarks</th><th>Actions</th></tr></thead><tbody id="wlist"></tbody></table></div>
     </div>
@@ -421,8 +420,8 @@ function renderDraw() {
   const k = myStage(); if (!k) return;
   const g = STAGE[k], sample = k === "sample", cols = sample ? 10 : 9;
   $("w-head").textContent = g.title; $("w-dh").classList.toggle("hide", !sample);
-  const f = $("w-flt").value, t = $("w-search").value.trim().toLowerCase();
-  const list = stageRows(k).filter(r => (f === "All" || r.approved === (f === "Approved")) && (!t || [r.p.poNumber, r.p.type || "Creform", r.p.customer, r.x.item, r.remarks, r.p.deliveryDate].join(" ").toLowerCase().includes(t)));
+  const t = $("w-search").value.trim().toLowerCase();
+  const list = stageRows(k).filter(r => !r.approved && (!t || [r.p.poNumber, r.p.type || "Creform", r.p.customer, r.x.item, r.remarks, r.p.deliveryDate].join(" ").toLowerCase().includes(t)));
   const a = document.activeElement, focus = a?.dataset?.w, caret = focus ? a.selectionStart : 0;
   $("wlist").innerHTML = list.length ? list.map(r => `<tr><td><b>${esc(r.p.poNumber)}</b></td><td>${esc(r.p.type || "Creform")}</td><td>${esc(r.p.customer || "-")}</td>
     <td>${esc(r.x.item)}</td><td>${esc(r.x.qty)}</td><td>${esc(r.p.deliveryDate)}</td>
@@ -430,7 +429,7 @@ function renderDraw() {
     ${sample ? `<td>${esc(itemState(r.p, r.i, "draw").remarks || "-")}</td>` : ""}
     <td>${r.approved ? esc(r.remarks || "-") : `<input data-w="${esc(r.key)}" value="${esc(typed.get(r.key) ?? r.remarks)}" aria-label="Remarks for ${esc(r.x.item)}" style="min-width:180px;margin:0">`}</td>
     <td>${r.approved ? `<span class="mu">${esc(r.by || "")}</span>` : `<div class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="g" data-ws="${esc(r.key)}">Save remarks</button><button type="button" class="ok" data-wa="${esc(r.key)}">Approve</button></div>`}</td></tr>`).join("")
-    : `<tr><td colspan="${cols}" class="mu">${t ? "No matching items." : f === "Pending" ? g.empty : "No items."}</td></tr>`;
+    : `<tr><td colspan="${cols}" class="mu">${t ? "No matching items." : g.empty}</td></tr>`;
   const L = $("wlist"), find = k => list.find(r => r.key === k);
   const input = k => [...L.querySelectorAll("[data-w]")].find(x => x.dataset.w === k);
   L.querySelectorAll("[data-w]").forEach(el => el.oninput = () => typed.set(el.dataset.w, el.value));
@@ -461,7 +460,7 @@ async function saveDrawing(r, text, approve) {
   });
   typed.delete(r.key);
 }
-$("w-search").oninput = $("w-flt").onchange = () => renderDraw();
+$("w-search").oninput = () => renderDraw();
 
 // Remarks shown in the PO tables, per item and department
 function remarkList(p) {
@@ -560,7 +559,7 @@ function openPO(id, keep) {
     ${form}`;
   $("cl").onclick = () => { d.dataset.id = ""; d.close(); };
   if ($("po-stage")) $("po-stage").onclick = () => {
-    d.dataset.id = ""; d.close(); $("w-search").value = p.poNumber; $("w-flt").value = "Pending"; tab = myStage(); buildTabs();
+    d.dataset.id = ""; d.close(); $("w-search").value = p.poNumber; tab = myStage(); buildTabs();
   };
   if ($("po-ask")) $("po-ask").onclick = () => askEdit(id);
   if ($("po-sedit")) $("po-sedit").onclick = () => salesEdit(id);
