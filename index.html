@@ -21,7 +21,7 @@ button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}butto
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
 .mu{color:var(--mu);font-size:13px}.err{color:var(--no);font-size:13px;min-height:18px}
 .hide{display:none!important}
-.tbl{width:100%;border-collapse:collapse;font-size:14px;min-width:820px}
+.tbl{width:100%;border-collapse:collapse;font-size:14px;min-width:900px}
 .tbl th{text-align:left;color:var(--mu);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em;padding:8px;border-bottom:2px solid var(--bd);white-space:nowrap}
 .tbl td{padding:9px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
 .tbl tbody tr{cursor:pointer}.tbl tbody tr:hover{background:#eef3ef}
@@ -239,14 +239,18 @@ $("flt").onchange = () => renderPO();
 function renderPO() {
   const f = $("flt").value;
   const list = pos.filter(p => f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f);
-  $("polist").innerHTML = list.length ? list.map(p => {
-    const o = overall(p), q = req(p), n = q.filter(d => apv(p, d)).length;
-    return `<div class="card row" style="cursor:pointer" data-id="${p.id}">
-      <div><b>${esc(p.poNumber)}</b>${p.customer ? " · " + esc(p.customer) : ""} <span class="chip Pending">${esc(p.type || "Creform")}</span>
-      <div class="mu">${sum(p)} · Received ${esc(p.dateReceived || "-")} · Delivery ${esc(p.deliveryDate)}</div></div>
-      <div><span class="chip ${cls(o)}">${o}</span>${q.length ? ` <span class="mu">${n}/${q.length}</span>` : ""}</div></div>`;
-  }).join("") : `<p class="mu">No purchase orders.</p>`;
-  $("polist").querySelectorAll("[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
+  const row = p => {
+    const o = overall(p), q = req(p), it = p.items || [], lr = latestRemark(p), n = q.filter(d => apv(p, d)).length;
+    return `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td>
+      <td>${it.map(x => esc(x.item)).join("<br>")}</td><td>${it.map(x => esc(x.qty)).join("<br>")}</td>
+      <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td>
+      <td><span class="chip ${cls(o)}">${o}</span></td><td>${q.length ? n + "/" + q.length : "-"}</td>
+      <td>${lr ? `<b>${esc(lr.dept)}:</b> ${esc(lr.text)}<div class="mu">${esc(lr.by)} · ${new Date(lr.t).toLocaleString()}</div>` : `<span class="mu">-</span>`}</td></tr>`;
+  };
+  $("polist").innerHTML = `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr>
+    <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>Approved</th><th>Latest remarks</th>
+    </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">No purchase orders.</td></tr>`}</tbody></table></div>`;
+  $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
   renderSaved();
 }
 function latestRemark(p) {
