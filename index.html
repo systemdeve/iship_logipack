@@ -33,7 +33,7 @@ button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}butto
 .bar{background:var(--prd);color:#fff;border-radius:8px 8px 0 0;padding:12px 18px;text-transform:uppercase;font-weight:700;font-size:18px}
 .bar button{font-size:12px;text-transform:uppercase;background:transparent;border:1px solid #fff;color:#fff}
 .panel{background:var(--card);padding:16px 18px 6px;margin-bottom:12px;box-shadow:0 1px 6px #0000000d}
-.filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:8px 14px;align-items:end}
+.filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto;gap:8px 14px;align-items:end}
 .filters .row{margin-bottom:10px;gap:8px}
 button.out{background:transparent;color:var(--prd);border:1px solid var(--pr)}
 button:disabled{opacity:.4;cursor:default}
@@ -199,9 +199,8 @@ service cloud.firestore { match /databases/{db}/documents {
         <div class="bar row"><span>Delivery Tracking</span><button type="button" id="h-export">Export to Excel</button></div>
         <form class="panel filters" id="h-form">
           <div><label>Planned Delivery Date</label><input id="f-dt" type="date"></div>
-          <div><label>PO Number</label><input id="f-po" placeholder="PO Number"></div>
-          <div><label>Customer</label><input id="f-cu" placeholder="Customer"></div>
-          <div class="row"><button>Filter</button><button class="g" type="button" id="h-reset">Reset</button></div>
+          <div><label>Search</label><input id="f-q" type="search" placeholder="Search PO #, item, customer, status, remarks..."></div>
+          <div class="row"><button class="g" type="button" id="h-reset">Reset</button></div>
         </form>
         <div class="row" style="justify-content:flex-start;margin-bottom:8px"><button class="out" type="button" id="h-apply" disabled>Update Status</button><span class="mu" id="h-count"></span></div>
         <div class="err" id="herr"></div>
@@ -480,17 +479,21 @@ function showSub(k) {
   ["cur", "add"].forEach(n => $("sub-" + n).classList.toggle("hide", n !== k));
 }
 document.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => showSub(b.dataset.sub));
-let filt = { dt: "", po: "", cu: "" };
-function resetFilters() { $("h-form").reset(); filt = { dt: "", po: "", cu: "" }; }
+function resetFilters() { $("h-form").reset(); }
 const custOf = x => pos.find(p => p.id === x.poId)?.customer || "";
 const leftOf = x => x.status === "Cancelled" ? 0 : Math.max((Number(x.qty) || 0) - ful(x), 0);
 const num = n => (Number(n) || 0).toFixed(2);
 const BADGE = { "Delivered": "var(--ok)", "Draft": "var(--mu)", "Partial Delivery": "var(--wa)", "Cancelled": "var(--no)" };
 function renderDels() {
   for (const id of hPicked) if (!dels.some(x => x.id === id)) hPicked.delete(id);
-  shownDels = dels.filter(x => (!filt.dt || x.deliveryDate === filt.dt)
-    && String(x.poNumber).toLowerCase().includes(filt.po) && custOf(x).toLowerCase().includes(filt.cu));
-  const filtered = filt.dt || filt.po || filt.cu;
+  // The date narrows the list first; the search then looks through every column of what is left
+  const dt = $("f-dt").value, words = $("f-q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  shownDels = dels.filter(x => {
+    if (dt && x.deliveryDate !== dt) return false;
+    const text = [x.poNumber, x.item, x.deliveryDate, num(x.qty), num(ful(x)), num(leftOf(x)), custOf(x), x.status, x.remarks, x.transport?.vehicle, x.transport?.driver, x.transport?.notes].join(" ").toLowerCase();
+    return words.every(w => text.includes(w));
+  });
+  const filtered = dt || words.length;
   $("dlist").innerHTML = shownDels.length ? shownDels.map(x => {
     const t = x.transport, info = t ? [t.vehicle, t.driver, t.notes].filter(Boolean).join(" · ") : "";
     return `<tr data-r="${x.id}"><td><input type="checkbox" data-h="${x.id}" aria-label="Select delivery"${hPicked.has(x.id) ? " checked" : ""}></td>
@@ -528,11 +531,8 @@ function countDels() {
   $("h-apply").disabled = !hPicked.size;
   syncAll("h-all", shownDels.filter(x => hPicked.has(x.id)).length, shownDels.length);
 }
-$("h-form").onsubmit = e => {
-  e.preventDefault();
-  filt = { dt: $("f-dt").value, po: $("f-po").value.trim().toLowerCase(), cu: $("f-cu").value.trim().toLowerCase() };
-  renderDels();
-};
+$("h-form").onsubmit = e => e.preventDefault();
+$("f-dt").oninput = $("f-dt").onchange = $("f-q").oninput = () => renderDels();
 $("h-reset").onclick = () => { resetFilters(); renderDels(); };
 $("h-all").onchange = () => {
   const on = $("h-all").checked; $("herr").textContent = "";
