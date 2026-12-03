@@ -117,6 +117,7 @@ const FIREBASE_CONFIG = {
 const DEPTS = ["Logistics","Sales and Marketing","Design","QA","Impex","Accounting","HR","IT"];
 firebase.initializeApp(FIREBASE_CONFIG);
 const auth = firebase.auth(), db = firebase.firestore();
+db.settings({ experimentalAutoDetectLongPolling: true, merge: true });
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let me = null, pos = [], unsubPO = null, unsubUsers = null, tab = "po";
@@ -133,7 +134,13 @@ $("out").onclick = () => auth.signOut();
 auth.onAuthStateChanged(async u => {
   if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers();
   if (!u) { me = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
-  const snap = await db.collection("users").doc(u.uid).get();
+  let snap;
+  try { snap = await db.collection("users").doc(u.uid).get(); }
+  catch (e) {
+    await auth.signOut();
+    $("lerr").textContent = "Cannot reach the database: " + e.message + " (Check that Firestore is created in Firebase and not blocked by an ad blocker.)";
+    return;
+  }
   if (!snap.exists || !snap.data().active) {
     await auth.signOut();
     $("lerr").textContent = "Your account is not active. Contact IT.";
