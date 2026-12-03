@@ -164,11 +164,11 @@ service cloud.firestore { match /databases/{db}/documents {
       <div id="polist"></div>
     </div>
     <div id="v-draw" class="hide">
-      <div class="row" style="margin-bottom:10px;justify-content:flex-start"><b>For Drawing</b>
+      <div class="row" style="margin-bottom:10px;justify-content:flex-start"><b id="w-head">For Drawing</b>
         <input id="w-search" type="search" placeholder="Search PO #, customer, item, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
         <select id="w-flt" style="width:auto;margin:0"><option>Pending</option><option>Approved</option><option>All</option></select></div>
       <div class="err" id="werr"></div>
-      <div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Delivery date</th><th>Status</th><th>Remarks</th><th>Actions</th></tr></thead><tbody id="wlist"></tbody></table></div>
+      <div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Delivery date</th><th>Status</th><th id="w-dh">Design remarks</th><th>Remarks</th><th>Actions</th></tr></thead><tbody id="wlist"></tbody></table></div>
     </div>
     <div id="v-new" class="hide">
      <div class="card">
@@ -299,15 +299,19 @@ function buildTabs() {
   const t = [["po", "PO Review"]];
   if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
   if (me.dept === "Design") t.push(["draw", "For Drawing"]);
+  if (me.dept === "Production") t.push(["sample", "For Sample"]);
   if (me.dept === "IT") t.unshift(["users", "User Accounts"]);
   if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
-  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐" };
-  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${k === "draw" ? `<span class="nbadge hide" id="draw-badge"></span>` : ""}</button>`).join("");
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪" };
+  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${STAGE[k] ? `<span class="nbadge hide" id="${k}-badge"></span>` : ""}</button>`).join("");
   updateBadge();
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "users", "del", "draw"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "users", "del"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  // For Drawing and For Sample share one screen
+  $("v-draw").classList.toggle("hide", !STAGE[tab]);
+  if (STAGE[tab]) renderDraw();
 }
 
 // ---------- Purchase orders ----------
@@ -321,8 +325,7 @@ $("n-ty").onchange = () => $("n-hint").textContent = HINT[$("n-ty").value];
 $("n-hint").textContent = HINT[$("n-ty").value];
 const req = p => FLOW[p.type] || FLOW.Creform;
 const apv = (p, d) => p.reviews?.[d]?.status === "Approved";
-const waiting = (p, d) => ["Production", "Creform"].includes(p.type || "Creform") && d === "Production" && !apv(p, "Design");
-const canAct = (p, d) => req(p).includes(d) && !apv(p, d) && !waiting(p, d);
+const canAct = (p, d) => req(p).includes(d) && !apv(p, d) && (p.items || []).some((x, i) => { const k = d === "Design" ? "draw" : "sample"; return reached(p, i, k) && !itemState(p, i, k).approved; });
 const sum = p => { const it = p.items || []; return it.length + (it.length === 1 ? " item" : " items") + " · " + it.reduce((a, x) => a + (Number(x.qty) || 0), 0) + " pcs"; };
 const overall = p => { const q = req(p); if (!q.length) return "No approval needed"; return q.every(d => apv(p, d)) ? "Approved" : "Pending"; };
 const cls = o => o === "No approval needed" ? "Approved" : o;
@@ -331,34 +334,43 @@ function startPO() {
     pos = s.docs.map(d => ({ id: d.id, ...d.data() })); posReady = true; refresh();
   }, e => $("polist").innerHTML = `<p class="err">${esc(e.message)}</p>`);
 }
-// ---------- Design: For Drawing (approval and remarks per item) ----------
-const DEF_REMARK = "For drawing";
-const needsDrawing = p => req(p).includes("Design");
+// ---------- Per-item review: Design (For Drawing), then Production (For Sample) ----------
+const STAGE = {
+  draw: { dept: "Design", field: "drawing", def: "For drawing", title: "For Drawing", empty: "No items waiting for drawing." },
+  sample: { dept: "Production", field: "sample", def: "For sample", title: "For Sample", empty: "No items waiting for sample." }
+};
+const myStage = () => me.dept === "Design" ? "draw" : me.dept === "Production" ? "sample" : null;
 // State of one item. POs approved or remarked before per-item review keep that result.
-function drawOf(p, i) {
-  const e = p.drawing?.[i], old = p.reviews?.Design;
+function itemState(p, i, k) {
+  const g = STAGE[k], e = p[g.field]?.[i], old = p.reviews?.[g.dept];
   const approved = e ? e.status === "Approved" : old?.status === "Approved";
   const remarks = e ? e.remarks || "" : old?.remarks || "";
-  return { approved, remarks: remarks || (approved ? "" : DEF_REMARK), by: e?.by };
+  return { approved, remarks: remarks || (approved ? "" : g.def), by: e?.by };
 }
-const drawRows = () => pos.filter(p => needsDrawing(p) && !isDone(p)).flatMap(p => (p.items || []).map((x, i) => ({ p, x, i, key: p.id + "|" + i, ...drawOf(p, i) })));
+// An item reaches For Sample only after Design has approved it
+const reached = (p, i, k) => req(p).includes(STAGE[k].dept) && (k === "draw" || itemState(p, i, "draw").approved);
+const stageRows = k => pos.filter(p => !isDone(p)).flatMap(p => (p.items || []).map((x, i) => ({ p, x, i, key: p.id + "|" + i, ...itemState(p, i, k) })).filter(r => reached(p, r.i, k)));
 function updateBadge() {
-  const b = $("draw-badge"); if (!b) return;
-  const n = drawRows().filter(r => !r.approved).length;
-  b.textContent = n; b.title = n + " items to update"; b.classList.toggle("hide", !n);
+  const k = myStage(), b = k && $(k + "-badge"); if (!b) return;
+  const n = stageRows(k).filter(r => !r.approved).length;
+  b.textContent = n; b.title = n + " items to approve"; b.classList.toggle("hide", !n);
 }
 const typed = new Map(); // remarks being typed, kept while the list refreshes
 function renderDraw() {
   updateBadge();
+  const k = myStage(); if (!k) return;
+  const g = STAGE[k], sample = k === "sample", cols = sample ? 10 : 9;
+  $("w-head").textContent = g.title; $("w-dh").classList.toggle("hide", !sample);
   const f = $("w-flt").value, t = $("w-search").value.trim().toLowerCase();
-  const list = drawRows().filter(r => (f === "All" || r.approved === (f === "Approved")) && (!t || [r.p.poNumber, r.p.type || "Creform", r.p.customer, r.x.item, r.remarks, r.p.deliveryDate].join(" ").toLowerCase().includes(t)));
+  const list = stageRows(k).filter(r => (f === "All" || r.approved === (f === "Approved")) && (!t || [r.p.poNumber, r.p.type || "Creform", r.p.customer, r.x.item, r.remarks, r.p.deliveryDate].join(" ").toLowerCase().includes(t)));
   const a = document.activeElement, focus = a?.dataset?.w, caret = focus ? a.selectionStart : 0;
   $("wlist").innerHTML = list.length ? list.map(r => `<tr><td><b>${esc(r.p.poNumber)}</b></td><td>${esc(r.p.type || "Creform")}</td><td>${esc(r.p.customer || "-")}</td>
     <td>${esc(r.x.item)}</td><td>${esc(r.x.qty)}</td><td>${esc(r.p.deliveryDate)}</td>
     <td><span class="chip ${r.approved ? "Approved" : "Pending"}">${r.approved ? "Approved" : "Pending"}</span></td>
+    ${sample ? `<td>${esc(itemState(r.p, r.i, "draw").remarks || "-")}</td>` : ""}
     <td>${r.approved ? esc(r.remarks || "-") : `<input data-w="${esc(r.key)}" value="${esc(typed.get(r.key) ?? r.remarks)}" aria-label="Remarks for ${esc(r.x.item)}" style="min-width:180px;margin:0">`}</td>
     <td>${r.approved ? `<span class="mu">${esc(r.by || "")}</span>` : `<div class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="g" data-ws="${esc(r.key)}">Save remarks</button><button type="button" class="ok" data-wa="${esc(r.key)}">Approve</button></div>`}</td></tr>`).join("")
-    : `<tr><td colspan="9" class="mu">${t ? "No matching items." : f === "Pending" ? "No items waiting for drawing." : "No items."}</td></tr>`;
+    : `<tr><td colspan="${cols}" class="mu">${t ? "No matching items." : f === "Pending" ? g.empty : "No items."}</td></tr>`;
   const L = $("wlist"), find = k => list.find(r => r.key === k);
   const input = k => [...L.querySelectorAll("[data-w]")].find(x => x.dataset.w === k);
   L.querySelectorAll("[data-w]").forEach(el => el.oninput = () => typed.set(el.dataset.w, el.value));
@@ -369,39 +381,39 @@ function renderDraw() {
   });
   L.querySelectorAll("[data-wa]").forEach(b => b.onclick = () => {
     const r = find(b.dataset.wa), text = input(r.key).value;
-    askModal("Approve this item?", [`${r.p.poNumber} · ${r.x.item} × ${r.x.qty}`, ...(text.trim() && text.trim() !== DEF_REMARK ? ["Remarks: " + text.trim()] : [])], "", "Yes, approve", () => saveDrawing(r, text, true));
+    askModal("Approve this item?", [`${r.p.poNumber} · ${r.x.item} × ${r.x.qty}`, ...(text.trim() && text.trim() !== g.def ? ["Remarks: " + text.trim()] : [])], "", "Yes, approve", () => saveDrawing(r, text, true));
   });
   if (focus && input(focus)) { input(focus).focus(); input(focus).setSelectionRange(caret, caret); }
 }
-// Saves one item. When the last item is approved, the PO's Design approval is set, so Production can start.
+// Saves one item. When the department has approved every item, its approval is set on the PO.
 async function saveDrawing(r, text, approve) {
-  const ref = db.collection("pos").doc(r.p.id);
+  const k = myStage(), g = STAGE[k], ref = db.collection("pos").doc(r.p.id);
   let remarks = text.trim();
-  if (remarks === DEF_REMARK) remarks = "";
+  if (remarks === g.def) remarks = "";
   await db.runTransaction(async tx => {
     const p = { id: r.p.id, ...(await tx.get(ref)).data() };
-    if (drawOf(p, r.i).approved) throw new Error("This item is already approved.");
+    if (!reached(p, r.i, k)) throw new Error("Design has not approved this item yet.");
+    if (itemState(p, r.i, k).approved) throw new Error("This item is already approved.");
     const base = { by: me.name, uid: me.uid, at: firebase.firestore.FieldValue.serverTimestamp() };
-    const data = { ["drawing." + r.i]: { ...base, status: approve ? "Approved" : "Pending", remarks } };
-    if (approve && (p.items || []).every((x, i) => i === r.i || drawOf(p, i).approved)) data["reviews.Design"] = { ...base, status: "Approved" };
+    const data = { [g.field + "." + r.i]: { ...base, status: approve ? "Approved" : "Pending", remarks } };
+    if (approve && (p.items || []).every((x, i) => i === r.i || itemState(p, i, k).approved)) data["reviews." + g.dept] = { ...base, status: "Approved" };
     tx.update(ref, data);
   });
   typed.delete(r.key);
 }
 $("w-search").oninput = $("w-flt").onchange = () => renderDraw();
 
-// Remarks shown in the PO tables: Design's per item, then the latest from other departments
+// Remarks shown in the PO tables, per item and department
 function remarkList(p) {
   const out = [];
-  if (needsDrawing(p)) (p.items || []).forEach((x, i) => {
-    const d = drawOf(p, i);
-    if (d.remarks && (d.approved || !isDone(p))) out.push({ dept: "Design", item: x.item, text: d.remarks });
-  });
-  const lr = latestRemark(p);
-  if (lr) out.push(lr);
+  (p.items || []).forEach((x, n) => Object.keys(STAGE).forEach(k => {
+    if (!reached(p, n, k)) return;
+    const d = itemState(p, n, k);
+    if (d.remarks && (d.approved || !isDone(p))) out.push({ dept: STAGE[k].dept, item: x.item, text: d.remarks });
+  }));
   return out;
 }
-const remarkCell = p => remarkList(p).map(r => `<div><b>${esc(r.dept)}${r.item ? " · " + esc(r.item) : ""}:</b> ${esc(r.text)}${r.by ? `<div class="mu">${esc(r.by)} · ${new Date(r.t).toLocaleString()}</div>` : ""}</div>`).join("") || `<span class="mu">-</span>`;
+const remarkCell = p => remarkList(p).map(r => `<div><b>${esc(r.dept)} · ${esc(r.item)}:</b> ${esc(r.text)}</div>`).join("") || `<span class="mu">-</span>`;
 
 // ---------- Completed POs ----------
 let posReady = false, delsReady = false, poSub = "open", syncTimer = null;
@@ -456,16 +468,6 @@ function renderPO() {
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
   renderSaved(); renderItems(); renderDels();
 }
-function latestRemark(p) {
-  let best = null;
-  for (const [dept, rv] of Object.entries(p.reviews || {})) {
-    if (dept !== "Design" && rv.status !== "Approved" && rv.remarks) {
-      const t = rv.at && rv.at.toMillis ? rv.at.toMillis() : Date.now();
-      if (!best || t > best.t) best = { dept, t, text: rv.remarks, by: rv.by };
-    }
-  }
-  return best;
-}
 function renderSaved() {
   $("saved").innerHTML = pos.length ? pos.map(p => {
     const o = overall(p), it = p.items || [];
@@ -483,42 +485,23 @@ function openPO(id, keep) {
   let form = "";
   const done = isDone(p);
   if (done) form = `<p class="mu">✔ This PO is fully delivered. Only IT can edit it.</p>${me.dept === "IT" ? `<button type="button" id="po-edit">Edit PO</button>` : ""}`;
-  else if (me.dept === "Design" && q.includes("Design")) {
-    form = apv(p, "Design") ? `<p class="mu">All items are approved by Design.</p>` : `<p class="mu">Approve and add remarks per item in For Drawing.</p><button type="button" id="po-draw">Open For Drawing</button>`;
-  }
-  else if (q.includes(me.dept)) {
-    form = `<h4 style="margin-bottom:4px">Your review (${esc(me.dept)})</h4>`;
-    if (apv(p, me.dept)) form += `<p class="mu">You approved this PO.</p>`;
-    else if (waiting(p, me.dept)) form += `<p class="mu">Waiting for Design approval before Production can review.</p>`;
-    else form += `<textarea id="rc" rows="2" placeholder="Remarks (optional)">${esc(my?.remarks || "")}</textarea>
-      <div class="row" style="justify-content:flex-start"><button class="g" data-a="remarks">Save remarks</button><button class="ok" data-a="approve">Approve</button></div>
-      <div class="err" id="rerr"></div>`;
+  else if (myStage() && q.includes(me.dept)) {
+    const g = STAGE[myStage()];
+    form = apv(p, me.dept) ? `<p class="mu">All items are approved by ${me.dept}.</p>` : `<p class="mu">Approve and add remarks per item in ${g.title}.</p><button type="button" id="po-stage">Open ${g.title}</button>`;
   }
   d.innerHTML = `<div class="row"><b>${esc(p.poNumber)}${p.customer ? " · " + esc(p.customer) : ""} <span class="chip Pending">${esc(p.type || "Creform")}</span></b><button class="g" id="cl">Close</button></div>
     <p class="mu">Received ${esc(p.dateReceived || "-")} · Delivery ${esc(p.deliveryDate)} · Created by ${esc(p.createdByName)}</p>
-    <table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr class="mu"><td style="padding:4px 0">Item</td><td style="text-align:right">Quantity</td></tr>${(p.items || []).map((x, i) => `<tr style="border-top:1px solid var(--bd)"><td style="padding:6px 0">${esc(x.item)}${q.includes("Design") ? `<div class="mu">Design: ${drawOf(p, i).approved ? "Approved" : "Pending"}${drawOf(p, i).remarks ? " · " + esc(drawOf(p, i).remarks) : ""}</div>` : ""}</td><td style="text-align:right">${esc(x.qty)}</td></tr>`).join("")}</table>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr class="mu"><td style="padding:4px 0">Item</td><td style="text-align:right">Quantity</td></tr>${(p.items || []).map((x, i) => `<tr style="border-top:1px solid var(--bd)"><td style="padding:6px 0">${esc(x.item)}${Object.keys(STAGE).filter(k => reached(p, i, k)).map(k => { const st = itemState(p, i, k); return `<div class="mu">${STAGE[k].dept}: ${st.approved ? "Approved" : "Pending"}${st.remarks ? " · " + esc(st.remarks) : ""}</div>`; }).join("")}</td><td style="text-align:right">${esc(x.qty)}</td></tr>`).join("")}</table>
     <b>Approvals</b>
     ${q.length ? q.map(x => { const rv = p.reviews?.[x], ok = rv?.status === "Approved"; return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--bd)">
-      <span>${x}${x !== "Design" && !ok && rv?.remarks ? `<div class="mu">Remarks: ${esc(rv.remarks)} — ${esc(rv.by)}</div>` : ""}</span>
+      <span>${x}</span>
       <span class="chip ${ok ? "Approved" : "Pending"}">${ok ? "Approved" : "Pending"}</span></div>`; }).join("") : `<p class="mu">Material Supply: no department approval needed.</p>`}
     ${form}`;
   $("cl").onclick = () => { d.dataset.id = ""; d.close(); };
-  if ($("po-draw")) $("po-draw").onclick = () => {
-    d.dataset.id = ""; d.close(); $("w-search").value = p.poNumber; $("w-flt").value = "Pending"; tab = "draw"; buildTabs(); renderDraw();
+  if ($("po-stage")) $("po-stage").onclick = () => {
+    d.dataset.id = ""; d.close(); $("w-search").value = p.poNumber; $("w-flt").value = "Pending"; tab = myStage(); buildTabs();
   };
   if ($("po-edit")) $("po-edit").onclick = () => editPO(id);
-  d.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => {
-    const c = $("rc").value.trim(), base = { by: me.name, uid: me.uid, at: firebase.firestore.FieldValue.serverTimestamp() };
-    try {
-      if (b.dataset.a === "remarks") {
-        if (!c) { $("rerr").textContent = "Type your remarks first."; return; }
-        await db.collection("pos").doc(id).update({ ["reviews." + me.dept]: { ...base, status: "Pending", remarks: c } });
-      } else {
-        // Approving replaces the review entry, which removes any saved remarks
-        await db.collection("pos").doc(id).update({ ["reviews." + me.dept]: { ...base, status: "Approved" } });
-      }
-    } catch (e) { $("rerr").textContent = e.message; }
-  });
   if (!keep || !d.open) d.showModal();
 }
 // ---------- IT: edit a completed PO ----------
