@@ -172,21 +172,33 @@ service cloud.firestore { match /databases/{db}/documents {
         <table class="tbl" style="min-width:780px;margin-top:8px"><thead><tr><th>Name</th><th>Username</th><th>Department</th><th>Password</th><th>Status</th><th>Actions</th></tr></thead><tbody id="ulist"></tbody></table></div>
     </div>
     <div id="v-del" class="hide">
-      <div class="card"><b>Add Delivery</b>
-        <div class="grid" style="margin-top:10px">
-          <div><label>PO #</label><select id="d-po"></select></div>
-          <div><label>Item</label><select id="d-it"></select></div>
-          <div><label>Quantity delivered</label><input id="d-q" type="number" min="1"></div>
+      <div class="row" style="margin-bottom:10px"><b>Add Delivery</b>
+        <input id="a-search" placeholder="Search PO #, customer, item..." style="flex:1;min-width:200px;max-width:380px;margin:0">
+        <select id="a-flt" style="width:auto"><option value="open">With remaining</option><option value="all">All items</option></select></div>
+      <div class="card">
+        <div class="grid">
           <div><label>Delivery date</label><input id="d-dt" type="date"></div>
           <div><label>Status</label><select id="d-st"><option>Delivered</option><option>Draft</option><option>Partial Delivery</option><option>Cancelled</option></select></div>
+          <div><label>Remarks (applies to all selected)</label><input id="d-rm"></div>
         </div>
-        <div class="mu" id="d-info" style="margin-bottom:10px"></div>
-        <label>Remarks</label><textarea id="d-rm" rows="2"></textarea>
-        <div class="err" id="derr"></div><button id="d-save">Save delivery</button>
+        <div class="err" id="derr"></div>
+        <div class="row" style="justify-content:flex-start">
+          <button id="d-save">Save delivery</button><button class="g" id="a-all" type="button">Select all shown</button><button class="g" id="a-clear" type="button">Clear</button>
+          <span class="mu" id="a-count"></span>
+        </div>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <table class="tbl"><thead><tr><th>Select</th><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Ordered</th><th>Delivered</th><th>Remaining</th><th>PO delivery date</th><th>PO status</th><th>Qty to deliver</th></tr></thead><tbody id="alist"></tbody></table>
       </div>
       <div class="card" style="overflow-x:auto">
         <div class="row" style="margin-bottom:8px"><b>Deliveries</b><input id="d-search" placeholder="Search PO #, item, status, remarks..." style="max-width:320px;margin:0"></div>
-        <table class="tbl"><thead><tr><th>PO #</th><th>Item</th><th>Quantity</th><th>Delivery date</th><th>Status</th><th>Remarks</th></tr></thead><tbody id="dlist"></tbody></table>
+        <div class="row" style="justify-content:flex-start;margin-bottom:8px">
+          <button class="g" id="h-all" type="button">Select all shown</button><button class="g" id="h-clear" type="button">Clear</button>
+          <select id="h-st" style="width:auto;margin:0"><option value="">Change status to...</option><option>Delivered</option><option>Draft</option><option>Partial Delivery</option><option>Cancelled</option></select>
+          <button id="h-apply" type="button">Update selected</button><span class="mu" id="h-count"></span>
+        </div>
+        <div class="err" id="herr"></div>
+        <table class="tbl"><thead><tr><th>Select</th><th>PO #</th><th>Item</th><th>Quantity</th><th>Delivery date</th><th>Status</th><th>Remarks</th></tr></thead><tbody id="dlist"></tbody></table>
       </div>
     </div>
   </main>
@@ -307,7 +319,7 @@ function renderPO() {
     <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>Approved</th><th>Latest remarks</th>
     </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : "No purchase orders."}</td></tr>`}</tbody></table></div>`;
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
-  renderSaved(); fillPO();
+  renderSaved(); renderItems();
 }
 function latestRemark(p) {
   let best = null;
@@ -370,59 +382,165 @@ let dels = [], unsubDel = null;
 const DSTAT = ["Delivered", "Draft", "Partial Delivery", "Cancelled"];
 const COUNTS = ["Delivered", "Partial Delivery"];
 const doneQty = (poId, item) => dels.filter(x => x.poId === poId && x.item === item && COUNTS.includes(x.status)).reduce((a, x) => a + (Number(x.qty) || 0), 0);
-const selItem = () => { const p = pos.find(x => x.id === $("d-po").value); return p ? { p, x: (p.items || [])[$("d-it").value] } : {}; };
-function fillPO() {
-  const cur = $("d-po").value;
-  $("d-po").innerHTML = `<option value="">Select PO...</option>` + pos.map(p => `<option value="${p.id}">${esc(p.poNumber)}${p.customer ? " · " + esc(p.customer) : ""}</option>`).join("");
-  $("d-po").value = pos.some(p => p.id === cur) ? cur : "";
-  fillItems();
+// One row per PO item (lines with the same item name are combined, since deliveries are matched by name)
+const lines = () => pos.flatMap(p => {
+  const m = new Map();
+  (p.items || []).forEach(x => m.set(x.item, (m.get(x.item) || 0) + (Number(x.qty) || 0)));
+  return [...m].map(([item, ordered]) => {
+    const done = doneQty(p.id, item);
+    return { key: JSON.stringify([p.id, item]), p, item, ordered, done, left: Math.max(ordered - done, 0) };
+  });
+});
+const picked = new Map(); // Add Delivery: line key -> quantity typed
+const hPicked = new Set(); // Deliveries: selected record ids
+let shownLines = [], shownDels = [];
+
+function renderItems() {
+  const all = lines(), t = $("a-search").value.trim().toLowerCase(), onlyOpen = $("a-flt").value === "open";
+  // Drop selections for items that no longer exist, and lower quantities that now exceed the remaining
+  for (const [k, q] of picked) {
+    const l = all.find(x => x.key === k);
+    if (!l || !l.left) picked.delete(k);
+    else if (q !== "" && Number(q) > l.left) picked.set(k, String(l.left));
+  }
+  shownLines = all.filter(l => (!onlyOpen || l.left > 0) && (!t || [l.p.poNumber, l.p.type || "Creform", l.p.customer, l.item, l.p.deliveryDate, overall(l.p)].join(" ").toLowerCase().includes(t)));
+  const a = document.activeElement, focusKey = a && a.dataset ? a.dataset.q : null;
+  $("alist").innerHTML = shownLines.length ? shownLines.map((l, i) => {
+    const on = picked.has(l.key), off = l.left ? "" : " disabled", o = overall(l.p);
+    return `<tr data-i="${i}"><td><input type="checkbox" data-c="${i}" aria-label="Select ${esc(l.item)}" style="width:20px;height:20px;margin:0"${on ? " checked" : ""}${off}></td>
+      <td><b>${esc(l.p.poNumber)}</b></td><td>${esc(l.p.type || "Creform")}</td><td>${esc(l.p.customer || "-")}</td><td>${esc(l.item)}</td>
+      <td>${l.ordered}</td><td>${l.done}</td><td>${l.left}</td><td>${esc(l.p.deliveryDate)}</td><td><span class="chip ${cls(o)}">${o}</span></td>
+      <td><input type="number" min="1" max="${l.left}" data-q="${esc(l.key)}" data-n="${i}" value="${esc(picked.get(l.key) ?? "")}" placeholder="${l.left ? "Qty" : "Complete"}" aria-label="Quantity to deliver for ${esc(l.item)}" style="width:110px;margin:0"${off}></td></tr>`;
+  }).join("") : `<tr><td colspan="11" class="mu">${t ? "No matching items." : "No items waiting for delivery."}</td></tr>`;
+  $("alist").querySelectorAll("[data-c]").forEach(c => c.onchange = () => {
+    const l = shownLines[c.dataset.c], q = $("alist").querySelector(`[data-n="${c.dataset.c}"]`);
+    if (c.checked) picked.set(l.key, q.value); else { picked.delete(l.key); q.value = ""; }
+    countItems();
+  });
+  $("alist").querySelectorAll("[data-n]").forEach(q => q.oninput = () => {
+    const l = shownLines[q.dataset.n], c = $("alist").querySelector(`[data-c="${q.dataset.n}"]`);
+    $("derr").textContent = "";
+    // Typing more than the remaining quantity is replaced by the maximum automatically
+    if (q.value !== "" && Number(q.value) > l.left) { q.value = l.left; $("derr").textContent = "Quantity set to the maximum remaining (" + l.left + ")."; }
+    if (q.value !== "") { c.checked = true; picked.set(l.key, q.value); }
+    else if (c.checked) picked.set(l.key, "");
+    countItems();
+  });
+  // Clicking anywhere else on a row ticks or unticks it
+  $("alist").querySelectorAll("tr[data-i]").forEach(tr => tr.onclick = e => {
+    if (e.target.tagName !== "INPUT") tr.querySelector("[data-c]").click();
+  });
+  if (focusKey) [...$("alist").querySelectorAll("[data-q]")].find(x => x.dataset.q === focusKey)?.focus();
+  countItems();
 }
-function fillItems() {
-  const { p } = selItem(), cur = $("d-it").value;
-  $("d-it").innerHTML = p ? (p.items || []).map((x, i) => `<option value="${i}">${esc(x.item)}</option>`).join("") : "";
-  if (p && cur !== "" && $("d-it").querySelector(`option[value="${cur}"]`)) $("d-it").value = cur;
-  showInfo();
+function countItems() {
+  const hidden = [...picked.keys()].filter(k => !shownLines.some(l => l.key === k)).length;
+  $("a-count").textContent = picked.size + " selected" + (hidden ? " (" + hidden + " hidden by search)" : "");
 }
-function showInfo() {
-  const { p, x } = selItem(), done = x ? doneQty(p.id, x.item) : 0, left = x ? Math.max(x.qty - done, 0) : 0;
-  let t = x ? `Ordered: ${x.qty} · Delivered so far: ${done} · Remaining: ${left}` : "";
-  $("d-q").max = x ? left : "";
-  // Typing more than the remaining quantity is replaced by the maximum automatically
-  if (x && $("d-q").value !== "" && Number($("d-q").value) > left) { $("d-q").value = left; t += " · Quantity set to the maximum allowed."; }
-  $("d-info").textContent = t;
-}
-$("d-po").onchange = fillItems;
-$("d-it").onchange = showInfo;
-$("d-q").oninput = showInfo;
+$("a-search").oninput = renderItems;
+$("a-flt").onchange = renderItems;
+$("a-all").onclick = () => { shownLines.forEach(l => { if (l.left && !picked.has(l.key)) picked.set(l.key, ""); }); renderItems(); };
+$("a-clear").onclick = () => { picked.clear(); $("derr").textContent = ""; renderItems(); };
+
 function startDeliveries() {
+  picked.clear(); hPicked.clear();
+  const n = new Date();
+  $("d-dt").value = new Date(n - n.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   unsubDel = db.collection("deliveries").orderBy("createdAt", "desc").onSnapshot(s => {
-    dels = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDels(); showInfo();
-  }, e => $("dlist").innerHTML = `<tr><td colspan="6" class="err">${esc(e.message)}</td></tr>`);
+    dels = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDels(); renderItems();
+  }, e => $("dlist").innerHTML = `<tr><td colspan="7" class="err">${esc(e.message)}</td></tr>`);
 }
 function renderDels() {
   const t = $("d-search").value.trim().toLowerCase();
-  const list = dels.filter(x => !t || [x.poNumber, x.item, x.qty, x.deliveryDate, x.status, x.remarks].join(" ").toLowerCase().includes(t));
-  $("dlist").innerHTML = list.length ? list.map(x => `<tr><td><b>${esc(x.poNumber)}</b></td><td>${esc(x.item)}</td>
+  for (const id of hPicked) if (!dels.some(x => x.id === id)) hPicked.delete(id);
+  shownDels = dels.filter(x => !t || [x.poNumber, x.item, x.qty, x.deliveryDate, x.status, x.remarks].join(" ").toLowerCase().includes(t));
+  $("dlist").innerHTML = shownDels.length ? shownDels.map(x => `<tr data-r="${x.id}"><td><input type="checkbox" data-h="${x.id}" aria-label="Select delivery" style="width:20px;height:20px;margin:0"${hPicked.has(x.id) ? " checked" : ""}></td>
+    <td><b>${esc(x.poNumber)}</b></td><td>${esc(x.item)}</td>
     <td>${esc(x.qty)} <span class="mu">of ${esc(x.orderedQty)}</span></td><td>${esc(x.deliveryDate)}</td>
     <td><select data-s="${x.id}" style="width:auto;margin:0">${DSTAT.map(s => `<option${s === x.status ? " selected" : ""}>${s}</option>`).join("")}</select></td>
-    <td>${esc(x.remarks || "-")}</td></tr>`).join("") : `<tr><td colspan="6" class="mu">${t ? "No matching deliveries." : "No deliveries yet."}</td></tr>`;
-  $("dlist").querySelectorAll("[data-s]").forEach(sel => sel.onchange = () => db.collection("deliveries").doc(sel.dataset.s).update({ status: sel.value }).catch(e => alert(e.message)));
+    <td>${esc(x.remarks || "-")}</td></tr>`).join("") : `<tr><td colspan="7" class="mu">${t ? "No matching deliveries." : "No deliveries yet."}</td></tr>`;
+  $("dlist").querySelectorAll("[data-h]").forEach(c => c.onchange = () => { c.checked ? hPicked.add(c.dataset.h) : hPicked.delete(c.dataset.h); countDels(); });
+  $("dlist").querySelectorAll("tr[data-r]").forEach(tr => tr.onclick = e => {
+    if (!["INPUT", "SELECT", "OPTION"].includes(e.target.tagName)) tr.querySelector("[data-h]").click();
+  });
+  $("dlist").querySelectorAll("[data-s]").forEach(sel => sel.onchange = async () => {
+    const er = $("herr"); er.textContent = "";
+    const rec = dels.filter(x => x.id === sel.dataset.s), bad = overLimit(rec, sel.value);
+    if (bad) { er.textContent = bad; renderDels(); return; }
+    try { await db.collection("deliveries").doc(sel.dataset.s).update({ status: sel.value }); }
+    catch (e) { er.textContent = e.message; }
+  });
+  countDels();
+}
+// Returns a message if changing these records to the status would exceed an ordered quantity
+function overLimit(recs, status) {
+  if (!COUNTS.includes(status)) return "";
+  const add = new Map();
+  recs.filter(x => !COUNTS.includes(x.status)).forEach(x => {
+    const k = JSON.stringify([x.poId, x.item]), v = add.get(k) || { x, qty: 0 };
+    v.qty += Number(x.qty) || 0; add.set(k, v);
+  });
+  for (const [k, v] of add) {
+    const l = lines().find(y => y.key === k), ordered = l ? l.ordered : Number(v.x.orderedQty), left = Math.max(ordered - doneQty(v.x.poId, v.x.item), 0);
+    if (v.qty > left) return `${v.x.poNumber} · ${v.x.item}: ${v.qty} is more than the remaining ${left}. Nothing was changed.`;
+  }
+  return "";
+}
+function countDels() {
+  const hidden = [...hPicked].filter(id => !shownDels.some(x => x.id === id)).length;
+  $("h-count").textContent = hPicked.size + " selected" + (hidden ? " (" + hidden + " hidden by search)" : "");
 }
 $("d-search").oninput = renderDels;
-$("d-save").onclick = async () => {
-  const er = $("derr"); er.textContent = "";
-  const { p, x } = selItem(), q = Number($("d-q").value), dt = $("d-dt").value, st = $("d-st").value;
-  if (!p || !x) { er.textContent = "Select a PO and an item."; return; }
-  if (!(q > 0) || !dt) { er.textContent = "Enter a quantity above 0 and the delivery date."; return; }
-  const left = x.qty - doneQty(p.id, x.item);
-  if (COUNTS.includes(st) && q > left) { er.textContent = "Quantity is more than the remaining " + left + "."; return; }
-  try {
-    await db.collection("deliveries").add({
-      poId: p.id, poNumber: p.poNumber, item: x.item, orderedQty: x.qty, qty: q, deliveryDate: dt, status: st,
-      remarks: $("d-rm").value.trim(), createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp()
+$("h-all").onclick = () => { shownDels.forEach(x => hPicked.add(x.id)); renderDels(); };
+$("h-clear").onclick = () => { hPicked.clear(); $("herr").textContent = ""; renderDels(); };
+// Asks for confirmation, then runs the write
+function confirmWrite(title, rows, yes, run) {
+  const c = $("cfm");
+  c.innerHTML = `<b>${esc(title)}</b><ul>${rows.map(r => `<li>${esc(r)}</li>`).join("")}</ul><div class="err" id="cerr"></div>
+    <div class="row" style="justify-content:flex-end"><button class="g" id="c-no">Cancel</button><button class="ok" id="c-yes">${esc(yes)}</button></div>`;
+  $("c-no").onclick = () => c.close();
+  $("c-yes").onclick = async () => {
+    $("c-yes").disabled = true;
+    try { await run(); c.close(); }
+    catch (e) { $("cerr").textContent = e.message; $("c-yes").disabled = false; }
+  };
+  c.showModal();
+}
+$("h-apply").onclick = () => {
+  const er = $("herr"); er.textContent = "";
+  const st = $("h-st").value, recs = dels.filter(x => hPicked.has(x.id));
+  if (!recs.length) { er.textContent = "Select at least one delivery."; return; }
+  if (!st) { er.textContent = "Choose the new status."; return; }
+  const bad = overLimit(recs, st);
+  if (bad) { er.textContent = bad; return; }
+  confirmWrite(`Change ${recs.length} ${recs.length === 1 ? "delivery" : "deliveries"} to "${st}"?`,
+    recs.map(x => `${x.poNumber} · ${x.item} × ${x.qty} (now ${x.status})`), "Yes, update", async () => {
+      const b = db.batch();
+      recs.forEach(x => b.update(db.collection("deliveries").doc(x.id), { status: st }));
+      await b.commit();
+      hPicked.clear(); $("h-st").value = ""; renderDels();
     });
-    ["d-q", "d-dt", "d-rm"].forEach(k => $(k).value = "");
-  } catch (e) { er.textContent = e.message; }
+};
+$("d-save").onclick = () => {
+  const er = $("derr"); er.textContent = "";
+  const dt = $("d-dt").value, st = $("d-st").value, rm = $("d-rm").value.trim();
+  const sel = lines().filter(l => picked.has(l.key)).map(l => ({ ...l, q: Number(picked.get(l.key)) }));
+  if (!sel.length) { er.textContent = "Select at least one item."; return; }
+  if (!dt) { er.textContent = "Enter the delivery date."; return; }
+  const none = sel.find(l => !(l.q > 0));
+  if (none) { er.textContent = `Enter a quantity above 0 for ${none.p.poNumber} · ${none.item}.`; return; }
+  const over = sel.find(l => l.q > l.left);
+  if (over) { er.textContent = `${over.p.poNumber} · ${over.item}: quantity is more than the remaining ${over.left}.`; return; }
+  confirmWrite(`Save ${sel.length} ${sel.length === 1 ? "delivery" : "deliveries"} as "${st}" on ${dt}?`,
+    sel.map(l => `${l.p.poNumber} · ${l.item} × ${l.q}`), "Yes, save", async () => {
+      const b = db.batch();
+      sel.forEach(l => b.set(db.collection("deliveries").doc(), {
+        poId: l.p.id, poNumber: l.p.poNumber, item: l.item, orderedQty: l.ordered, qty: l.q, deliveryDate: dt, status: st,
+        remarks: rm, createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      }));
+      await b.commit();
+      picked.clear(); $("d-rm").value = ""; renderItems();
+    });
 };
 
 function itemRow(i = "", q = "") {
