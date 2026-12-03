@@ -75,6 +75,8 @@ service cloud.firestore { match /databases/{db}/documents {
   match /pos/{p}{ allow read: if ok();
                   allow create: if ok() && me().dept=='Sales and Marketing';
                   allow update: if ok(); }
+  match /deliveries/{d}{ allow read: if ok();
+                         allow create, update, delete: if ok() && me().dept=='Logistics'; }
 }}
 -->
 
@@ -137,6 +139,24 @@ service cloud.firestore { match /databases/{db}/documents {
       </div>
       <div id="ulist"></div>
     </div>
+    <div id="v-del" class="hide">
+      <div class="card"><b>Add Delivery</b>
+        <div class="grid" style="margin-top:10px">
+          <div><label>PO #</label><select id="d-po"></select></div>
+          <div><label>Item</label><select id="d-it"></select></div>
+          <div><label>Quantity delivered</label><input id="d-q" type="number" min="1"></div>
+          <div><label>Delivery date</label><input id="d-dt" type="date"></div>
+          <div><label>Status</label><select id="d-st"><option>Delivered</option><option>Draft</option><option>Partial Delivery</option><option>Cancelled</option></select></div>
+        </div>
+        <div class="mu" id="d-info" style="margin-bottom:10px"></div>
+        <label>Remarks</label><textarea id="d-rm" rows="2"></textarea>
+        <div class="err" id="derr"></div><button id="d-save">Save delivery</button>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <div class="row" style="margin-bottom:8px"><b>Deliveries</b><input id="d-search" placeholder="Search PO #, item, status, remarks..." style="max-width:320px;margin:0"></div>
+        <table class="tbl"><thead><tr><th>PO #</th><th>Item</th><th>Quantity</th><th>Delivery date</th><th>Status</th><th>Remarks</th></tr></thead><tbody id="dlist"></tbody></table>
+      </div>
+    </div>
   </main>
 </div>
 
@@ -179,7 +199,7 @@ $("out").onclick = () => auth.signOut();
 $("menu").onclick = () => $("side").classList.toggle("open");
 
 auth.onAuthStateChanged(async u => {
-  if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers();
+  if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers(); if (unsubDel) unsubDel();
   if (!u) { me = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
   let snap;
   try { snap = await db.collection("users").doc(u.uid).get(); }
@@ -197,7 +217,7 @@ auth.onAuthStateChanged(async u => {
   $("login").classList.add("hide"); $("app").classList.remove("hide");
   $("whoName").textContent = me.name; $("who").textContent = me.dept;
   tab = me.dept === "IT" ? "users" : me.dept === "Sales and Marketing" ? "po" : "po";
-  buildTabs(); startPO(); if (me.dept === "IT") startUsers();
+  buildTabs(); startPO(); if (me.dept === "IT") startUsers(); if (me.dept === "Logistics") startDeliveries();
 });
 
 // ---------- Tabs ----------
@@ -205,12 +225,13 @@ function buildTabs() {
   const t = [["po", "PO Review"]];
   if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
   if (me.dept === "IT") t.unshift(["users", "User Accounts"]);
-  const ic = { po: "📋", new: "➕", users: "👥" };
+  if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚" };
   $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}</button>`).join("");
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "users"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "users", "del"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
 }
 
 // ---------- Purchase orders ----------
@@ -251,7 +272,7 @@ function renderPO() {
     <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>Approved</th><th>Latest remarks</th>
     </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">No purchase orders.</td></tr>`}</tbody></table></div>`;
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
-  renderSaved();
+  renderSaved(); fillPO();
 }
 function latestRemark(p) {
   let best = null;
@@ -309,6 +330,61 @@ function openPO(id, keep) {
   });
   if (!keep || !d.open) d.showModal();
 }
+// ---------- Logistics: deliveries ----------
+let dels = [], unsubDel = null;
+const DSTAT = ["Delivered", "Draft", "Partial Delivery", "Cancelled"];
+const COUNTS = ["Delivered", "Partial Delivery"];
+const doneQty = (poId, item) => dels.filter(x => x.poId === poId && x.item === item && COUNTS.includes(x.status)).reduce((a, x) => a + (Number(x.qty) || 0), 0);
+const selItem = () => { const p = pos.find(x => x.id === $("d-po").value); return p ? { p, x: (p.items || [])[$("d-it").value] } : {}; };
+function fillPO() {
+  const cur = $("d-po").value;
+  $("d-po").innerHTML = `<option value="">Select PO...</option>` + pos.map(p => `<option value="${p.id}">${esc(p.poNumber)}${p.customer ? " · " + esc(p.customer) : ""}</option>`).join("");
+  $("d-po").value = pos.some(p => p.id === cur) ? cur : "";
+  fillItems();
+}
+function fillItems() {
+  const { p } = selItem(), cur = $("d-it").value;
+  $("d-it").innerHTML = p ? (p.items || []).map((x, i) => `<option value="${i}">${esc(x.item)}</option>`).join("") : "";
+  if (p && cur !== "" && $("d-it").querySelector(`option[value="${cur}"]`)) $("d-it").value = cur;
+  showInfo();
+}
+function showInfo() {
+  const { p, x } = selItem(), done = x ? doneQty(p.id, x.item) : 0;
+  $("d-info").textContent = x ? `Ordered: ${x.qty} · Delivered so far: ${done} · Remaining: ${x.qty - done}` : "";
+}
+$("d-po").onchange = fillItems;
+$("d-it").onchange = showInfo;
+function startDeliveries() {
+  unsubDel = db.collection("deliveries").orderBy("createdAt", "desc").onSnapshot(s => {
+    dels = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDels(); showInfo();
+  }, e => $("dlist").innerHTML = `<tr><td colspan="6" class="err">${esc(e.message)}</td></tr>`);
+}
+function renderDels() {
+  const t = $("d-search").value.trim().toLowerCase();
+  const list = dels.filter(x => !t || [x.poNumber, x.item, x.qty, x.deliveryDate, x.status, x.remarks].join(" ").toLowerCase().includes(t));
+  $("dlist").innerHTML = list.length ? list.map(x => `<tr><td><b>${esc(x.poNumber)}</b></td><td>${esc(x.item)}</td>
+    <td>${esc(x.qty)} <span class="mu">of ${esc(x.orderedQty)}</span></td><td>${esc(x.deliveryDate)}</td>
+    <td><select data-s="${x.id}" style="width:auto;margin:0">${DSTAT.map(s => `<option${s === x.status ? " selected" : ""}>${s}</option>`).join("")}</select></td>
+    <td>${esc(x.remarks || "-")}</td></tr>`).join("") : `<tr><td colspan="6" class="mu">${t ? "No matching deliveries." : "No deliveries yet."}</td></tr>`;
+  $("dlist").querySelectorAll("[data-s]").forEach(sel => sel.onchange = () => db.collection("deliveries").doc(sel.dataset.s).update({ status: sel.value }).catch(e => alert(e.message)));
+}
+$("d-search").oninput = renderDels;
+$("d-save").onclick = async () => {
+  const er = $("derr"); er.textContent = "";
+  const { p, x } = selItem(), q = Number($("d-q").value), dt = $("d-dt").value, st = $("d-st").value;
+  if (!p || !x) { er.textContent = "Select a PO and an item."; return; }
+  if (!(q > 0) || !dt) { er.textContent = "Enter a quantity above 0 and the delivery date."; return; }
+  const left = x.qty - doneQty(p.id, x.item);
+  if (COUNTS.includes(st) && q > left) { er.textContent = "Quantity is more than the remaining " + left + "."; return; }
+  try {
+    await db.collection("deliveries").add({
+      poId: p.id, poNumber: p.poNumber, item: x.item, orderedQty: x.qty, qty: q, deliveryDate: dt, status: st,
+      remarks: $("d-rm").value.trim(), createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    ["d-q", "d-dt", "d-rm"].forEach(k => $(k).value = "");
+  } catch (e) { er.textContent = e.message; }
+};
+
 function itemRow(i = "", q = "") {
   const d = document.createElement("div");
   d.className = "grid"; d.style.gridTemplateColumns = "2fr 1fr auto"; d.style.alignItems = "end";
