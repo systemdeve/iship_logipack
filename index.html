@@ -285,12 +285,12 @@ service cloud.firestore {
         <div class="bar">Add Delivery</div>
         <div class="panel">
           <div class="row" style="justify-content:flex-start;margin-bottom:10px">
-            <input id="a-search" placeholder="Search PO #, customer, item..." style="flex:1;min-width:200px;max-width:380px;margin:0">
+            <input id="a-search" placeholder="Search PO #, customer, item, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
             <select id="a-flt" style="width:auto;margin:0"><option value="open">With remaining</option><option value="all">All items</option></select></div>
         </div>
         <div class="row" style="justify-content:flex-start;margin-bottom:8px"><button class="out" type="button" id="d-save" disabled>Update</button><span class="mu" id="a-count"></span></div>
         <div class="err" id="derr"></div>
-        <div style="overflow-x:auto"><table class="tbl sel dk"><thead><tr><th><input type="checkbox" id="a-all" aria-label="Select all items"></th><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Ordered</th><th>Delivered</th><th>Remaining</th><th>PO delivery date</th><th>PO status</th><th>Qty to deliver</th></tr></thead><tbody id="alist"></tbody></table></div>
+        <div style="overflow-x:auto"><table class="tbl sel dk"><thead><tr><th><input type="checkbox" id="a-all" aria-label="Select all items"></th><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Ordered</th><th>Delivered</th><th>Remaining</th><th>PO delivery date</th><th>PO status</th><th>Latest remarks</th><th>Qty to deliver</th></tr></thead><tbody id="alist"></tbody></table></div>
       </div>
     </div>
   </main>
@@ -786,7 +786,8 @@ const lines = () => pos.flatMap(p => {
   (p.items || []).forEach(x => m.set(x.item, (m.get(x.item) || 0) + (Number(x.qty) || 0)));
   return [...m].map(([item, ordered]) => {
     const done = doneQty(p.id, item);
-    return { key: JSON.stringify([p.id, item]), p, item, ordered, done, left: Math.max(ordered - done, 0) };
+    const remarks = [...new Set((p.items || []).map((x, i) => x.item === item ? itemRemark(p, i) : "").filter(Boolean))].join("; ");
+    return { key: JSON.stringify([p.id, item]), p, item, ordered, done, remarks, left: Math.max(ordered - done, 0) };
   });
 });
 const picked = new Map(); // Add Delivery: line key -> quantity typed
@@ -801,15 +802,15 @@ function renderItems() {
     if (!l || !l.left) picked.delete(k);
     else if (q !== "" && Number(q) > l.left) picked.set(k, String(l.left));
   }
-  shownLines = all.filter(l => (!onlyOpen || l.left > 0) && (!t || [l.p.poNumber, l.p.type || "Creform", l.p.customer, l.item, l.p.deliveryDate, overall(l.p)].join(" ").toLowerCase().includes(t)));
+  shownLines = all.filter(l => (!onlyOpen || l.left > 0) && (!t || [l.p.poNumber, l.p.type || "Creform", l.p.customer, l.item, l.p.deliveryDate, overall(l.p), l.remarks].join(" ").toLowerCase().includes(t)));
   const a = document.activeElement, focusKey = a && a.dataset ? a.dataset.q : null;
   $("alist").innerHTML = shownLines.length ? shownLines.map((l, i) => {
     const on = picked.has(l.key), off = l.left ? "" : " disabled", o = overall(l.p);
     return `<tr data-i="${i}"><td><input type="checkbox" data-c="${i}" aria-label="Select ${esc(l.item)}"${on ? " checked" : ""}${off}></td>
       <td><b>${esc(l.p.poNumber)}</b></td><td>${esc(l.p.type || "Creform")}</td><td>${esc(l.p.customer || "-")}</td><td>${esc(l.item)}</td>
-      <td>${l.ordered}</td><td>${l.done}</td><td>${l.left}</td><td>${esc(l.p.deliveryDate)}</td><td><span class="chip ${cls(o)}">${o}</span></td>
+      <td>${l.ordered}</td><td>${l.done}</td><td>${l.left}</td><td>${esc(l.p.deliveryDate)}</td><td><span class="chip ${cls(o)}">${o}</span></td><td>${remarkText(l.remarks)}</td>
       <td><input type="number" min="1" max="${l.left}" data-q="${esc(l.key)}" data-n="${i}" value="${esc(picked.get(l.key) ?? "")}" placeholder="${l.left ? "Qty" : "Complete"}" aria-label="Quantity to deliver for ${esc(l.item)}" style="width:110px;margin:0"${off}></td></tr>`;
-  }).join("") : `<tr><td colspan="11" class="mu">${t ? "No matching items." : "No items waiting for delivery."}</td></tr>`;
+  }).join("") : `<tr><td colspan="12" class="mu">${t ? "No matching items." : "No items waiting for delivery."}</td></tr>`;
   $("alist").querySelectorAll("[data-c]").forEach(c => c.onchange = () => {
     const l = shownLines[c.dataset.c], q = $("alist").querySelector(`[data-n="${c.dataset.c}"]`);
     if (c.checked) picked.set(l.key, q.value); else { picked.delete(l.key); q.value = ""; }
