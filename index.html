@@ -47,6 +47,9 @@ button:disabled{opacity:.4;cursor:default}
 @media(max-width:1000px){.filters{grid-template-columns:1fr}}
 @media(max-width:700px){.tbl.dk td{text-align:right}.act{justify-content:flex-end}}
 .nbadge{margin-left:auto;background:var(--red);color:#fff;border-radius:99px;font-size:12px;font-weight:700;padding:1px 8px}
+.xp{background:transparent;color:var(--prd);border:1px solid var(--bd);padding:2px 9px;font-size:13px;white-space:nowrap}
+.tbl tbody tr.itemrow{background:#f7faf7}
+@media(max-width:700px){.tbl tr.itemrow{margin-left:16px;width:calc(100% - 16px)}.tbl tr.itemrow td:empty{display:none}}
 /* login */
 #login{max-width:400px;margin:10vh auto;padding:0 16px}
 #login .logo-img{display:block;width:100%;margin:0 auto 18px}
@@ -462,17 +465,17 @@ async function saveDrawing(r, text, approve) {
 }
 $("w-search").oninput = () => renderDraw();
 
-// Remarks shown in the PO tables, per item and department
-function remarkList(p) {
-  const out = [];
-  (p.items || []).forEach((x, n) => Object.keys(STAGE).forEach(k => {
-    if (!reached(p, n, k)) return;
-    const d = itemState(p, n, k);
-    if (d.remarks && (d.approved || !isDone(p))) out.push({ dept: STAGE[k].dept, item: x.item, text: d.remarks });
-  }));
-  return out;
+// Latest remark of one item: Production's once the item has reached it, otherwise Design's
+function itemRemark(p, i) {
+  for (const k of ["sample", "draw"]) {
+    if (!reached(p, i, k)) continue;
+    const d = itemState(p, i, k);
+    if (d.remarks && (d.approved || !isDone(p))) return d.remarks;
+  }
+  return "";
 }
-const remarkCell = p => remarkList(p).map(r => `<div><b>${esc(r.dept)} · ${esc(r.item)}:</b> ${esc(r.text)}</div>`).join("") || `<span class="mu">-</span>`;
+const remarkText = t => t ? esc(t) : `<span class="mu">-</span>`;
+const openPOs = new Set(); // POs whose item rows are dropped down
 
 // ---------- Completed POs ----------
 let posReady = false, delsReady = false, poSub = "open", syncTimer = null;
@@ -511,20 +514,43 @@ $("po-search").oninput = () => renderPO();
 function renderPO() {
   const completed = poSub === "done", f = completed ? "All" : $("flt").value;
   const t = $("po-search").value.trim().toLowerCase();
-  const text = p => { return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), completed ? "Delivered " + doneDate(p) : "", remarkList(p).map(r => r.dept + " " + r.text).join(" ")].join(" ").toLowerCase(); };
+  const text = p => { return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), completed ? "Delivered " + doneDate(p) : "", (p.items || []).map((x, i) => itemRemark(p, i)).join(" ")].join(" ").toLowerCase(); };
   const list = pos.filter(p => isDone(p) === completed && (f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f) && (!t || text(p).includes(t)));
+  const chip = (label, c) => `<span class="chip ${c}">${label}</span>`;
   const row = p => {
-    const o = overall(p), q = req(p), it = p.items || [], n = q.filter(d => apv(p, d)).length;
-    return `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td>
-      <td>${it.map(x => esc(x.item)).join("<br>")}</td><td>${it.map(x => esc(x.qty)).join("<br>")}</td>
+    const o = overall(p), q = req(p), it = p.items || [], n = q.filter(d => apv(p, d)).length, many = it.length > 1;
+    const remarks = it.map((x, i) => itemRemark(p, i));
+    // A search that matches an item or its remark drops that PO down
+    const hit = t && it.some((x, i) => (x.item + " " + remarks[i]).toLowerCase().includes(t));
+    const open = many && (openPOs.has(p.id) || hit);
+    const same = remarks.every(r => r === remarks[0]);
+    const main = `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td>
+      <td>${many ? `<button type="button" class="xp" data-x="${p.id}" aria-expanded="${!!open}">${open ? "▾" : "▸"} ${it.length} items</button>` : esc(it[0]?.item || "-")}</td>
+      <td>${esc(it.reduce((a, x) => a + (Number(x.qty) || 0), 0))}</td>
       <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td>
-      <td><span class="chip ${completed ? "Approved" : cls(o)}">${completed ? "Delivered" : o}</span></td><td>${completed ? esc(doneDate(p)) : q.length ? n + "/" + q.length : "-"}</td>
-      <td>${remarkCell(p)}</td></tr>`;
+      <td>${chip(completed ? "Delivered" : o, completed ? "Approved" : cls(o))}</td><td>${completed ? esc(doneDate(p)) : q.length ? n + "/" + q.length : "-"}</td>
+      <td>${same ? remarkText(remarks[0]) : `<span class="mu">See items</span>`}</td></tr>`;
+    if (!open) return main;
+    return main + it.map((x, i) => {
+      const keys = Object.keys(STAGE).filter(k => q.includes(STAGE[k].dept));
+      const ok = keys.filter(k => reached(p, i, k) && itemState(p, i, k).approved).length;
+      const state = completed ? chip("Delivered", "Approved") : !q.length ? chip("No approval needed", "Approved") : ok === q.length ? chip("Approved", "Approved") : chip("Pending", "Pending");
+      const date = dels.filter(d => d.poId === p.id && d.item === x.item && ful(d) > 0).map(d => d.deliveryDate).sort().pop() || "-";
+      return `<tr class="itemrow" data-po="${p.id}"><td></td><td></td><td></td><td>↳ ${esc(x.item)}</td><td>${esc(x.qty)}</td><td></td><td></td>
+        <td>${state}</td><td>${completed ? esc(date) : q.length ? ok + "/" + q.length : "-"}</td><td>${remarkText(remarks[i])}</td></tr>`;
+    }).join("");
   };
   $("polist").innerHTML = `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr>
     <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>${completed ? "Delivered on" : "Approved"}</th><th>Latest remarks</th>
     </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : completed ? "No completed purchase orders yet." : "No purchase orders."}</td></tr>`}</tbody></table></div>`;
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
+  $("polist").querySelectorAll("tr[data-po]").forEach(c => c.onclick = () => openPO(c.dataset.po));
+  $("polist").querySelectorAll("[data-x]").forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const id = b.dataset.x;
+    if (b.getAttribute("aria-expanded") === "true") { openPOs.delete(id); b.setAttribute("aria-expanded", "false"); b.closest("tr").parentNode.querySelectorAll(`tr[data-po="${id}"]`).forEach(r => r.remove()); b.textContent = b.textContent.replace("▾", "▸"); }
+    else { openPOs.add(id); renderPO(); }
+  });
   renderSaved(); renderItems(); renderDels();
 }
 function renderSaved() {
@@ -534,7 +560,7 @@ function renderSaved() {
       <td>${it.map(x => esc(x.item)).join("<br>")}</td><td>${it.map(x => esc(x.qty)).join("<br>")}</td>
       <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td>
       <td><span class="chip ${isDone(p) ? "Approved" : cls(o)}">${isDone(p) ? "Delivered" : o}</span></td>
-      <td>${remarkCell(p)}</td></tr>`;
+      <td>${it.map((x, i) => remarkText(itemRemark(p, i))).join("<br>")}</td></tr>`;
   }).join("") : `<tr><td colspan="9" class="mu">No saved purchase orders yet.</td></tr>`;
   $("saved").querySelectorAll("[data-id]").forEach(tr => tr.onclick = () => openPO(tr.dataset.id));
 }
