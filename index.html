@@ -102,6 +102,7 @@ service cloud.firestore { match /databases/{db}/documents {
     <div class="top"><button class="g" id="menu">☰</button><h2 id="title"></h2></div>
     <div id="v-po">
       <div class="row" style="margin-bottom:10px"><b>Purchase Orders</b>
+        <input id="po-search" placeholder="Search PO #, customer, item, status, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
         <select id="flt" style="width:auto"><option>All</option><option>Pending</option><option>Approved</option><option>Needs my review</option></select></div>
       <div id="polist"></div>
     </div>
@@ -257,9 +258,12 @@ function startPO() {
   }, e => $("polist").innerHTML = `<p class="err">${esc(e.message)}</p>`);
 }
 $("flt").onchange = () => renderPO();
+$("po-search").oninput = () => renderPO();
 function renderPO() {
   const f = $("flt").value;
-  const list = pos.filter(p => f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f);
+  const t = $("po-search").value.trim().toLowerCase();
+  const text = p => { const lr = latestRemark(p); return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), lr ? lr.dept + " " + lr.text : ""].join(" ").toLowerCase(); };
+  const list = pos.filter(p => (f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f) && (!t || text(p).includes(t)));
   const row = p => {
     const o = overall(p), q = req(p), it = p.items || [], lr = latestRemark(p), n = q.filter(d => apv(p, d)).length;
     return `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td>
@@ -270,7 +274,7 @@ function renderPO() {
   };
   $("polist").innerHTML = `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr>
     <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>Approved</th><th>Latest remarks</th>
-    </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">No purchase orders.</td></tr>`}</tbody></table></div>`;
+    </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : "No purchase orders."}</td></tr>`}</tbody></table></div>`;
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
   renderSaved(); fillPO();
 }
@@ -445,12 +449,13 @@ $("u-save").onclick = async () => {
   } catch (e) { er.textContent = e.message; }
 };
 function startUsers() {
-  unsubUsers = db.collection("users").orderBy("name").onSnapshot(s => {
-    $("ulist").innerHTML = s.docs.map(d => { const u = d.data();
-      return `<div class="card row"><div><b>${esc(u.name)}</b> <span class="chip Pending">${esc(u.dept)}</span><div class="mu">@${esc(u.username || u.email)}${u.active ? "" : " · disabled"}</div></div>
+  unsubUsers = db.collection("users").onSnapshot(s => {
+    const nm = d => String(d.data().name || d.data().username || d.data().email || "");
+    $("ulist").innerHTML = s.docs.slice().sort((a, b) => nm(a).localeCompare(nm(b))).map(d => { const u = d.data();
+      return `<div class="card row"><div><b>${esc(u.name || u.username || u.email || d.id)}</b> <span class="chip Pending">${esc(u.dept)}</span><div class="mu">@${esc(u.username || u.email)}${u.active ? "" : " · disabled"}</div></div>
       <div class="row">${d.id === me.uid ? "" : `<button class="${u.active ? "no" : "ok"}" data-t="${d.id}" data-a="${u.active}">${u.active ? "Disable" : "Enable"}</button>`}</div></div>`; }).join("");
     $("ulist").querySelectorAll("[data-t]").forEach(b => b.onclick = () => db.collection("users").doc(b.dataset.t).update({ active: b.dataset.a !== "true" }));
-  });
+  }, e => $("ulist").innerHTML = `<p class="err">Cannot load users: ${esc(e.message)}</p>`);
 }
 </script>
 </body>
