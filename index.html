@@ -116,23 +116,76 @@ FIREBASE SETUP (one time):
    After that, IT creates everyone else from inside the app.
 
 FIRESTORE RULES:
-rules_version='2';
-service cloud.firestore { match /databases/{db}/documents {
-  function me(){return get(/databases/$(db)/documents/users/$(request.auth.uid)).data;}
-  function ok(){return request.auth!=null && me().active==true;}
-  match /users/{u}{ allow read: if request.auth!=null && (request.auth.uid==u || me().dept=='IT');
-                    allow write: if ok() && me().dept=='IT'; }
-  // A fully delivered PO is marked completed: true. After that only IT may change it or its deliveries.
-  function locked(id){return get(/databases/$(db)/documents/pos/$(id)).data.get('completed',false)==true;}
-  match /pos/{p}{ allow read: if ok();
-                  allow create: if ok() && me().dept=='Sales and Marketing';
-                  allow update: if ok() && (me().dept=='IT' || resource.data.get('completed',false)!=true); }
-  match /deliveries/{d}{ allow read: if ok();
-    allow create: if ok() && (me().dept=='IT' || (me().dept=='Logistics' && !locked(request.resource.data.poId)));
-    allow update: if ok() && (me().dept=='IT' || (me().dept=='Logistics' && !locked(resource.data.poId) && request.resource.data.poId==resource.data.poId));
-    allow delete: if ok() && (me().dept=='IT' || (me().dept=='Logistics' && !locked(resource.data.poId))); }
-  match /credentials/{u}{ allow read, write: if ok() && me().dept=='IT'; }
-}}
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function me() {
+      return get(/databases/$(db)/documents/users/$(request.auth.uid)).data;
+    }
+    function ok() {
+      return request.auth != null && me().active == true;
+    }
+    function po(id) {
+      return get(/databases/$(db)/documents/pos/$(id)).data;
+    }
+    // A fully delivered PO is marked completed: true
+    function locked(id) {
+      return po(id).get('completed', false) == true;
+    }
+    // Which fields this write changes
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    // IT approved this user's request to edit this PO (good for one save)
+    function granted(data) {
+      return data.get('editGrant', {}).get('uid', '') == request.auth.uid;
+    }
+
+    match /users/{u} {
+      allow read: if request.auth != null && (request.auth.uid == u || me().dept == 'IT');
+      allow write: if ok() && me().dept == 'IT';
+    }
+    match /pos/{p} {
+      allow read: if ok();
+      allow create: if ok() && me().dept == 'Sales and Marketing'
+        && !('editGrant' in request.resource.data);
+      allow update: if ok() && (me().dept == 'IT'
+        || (resource.data.get('completed', false) != true && (
+             (me().dept == 'Design' && changed().hasOnly(['drawing', 'reviews']))
+          || (me().dept == 'Production' && changed().hasOnly(['sample', 'reviews']))
+          || (me().dept == 'Logistics' && changed().hasOnly(['completed']))
+          || (me().dept == 'Sales and Marketing' && granted(resource.data)
+              && !('editGrant' in request.resource.data)
+              && changed().hasOnly(['type', 'poNumber', 'customer', 'dateReceived', 'deliveryDate',
+                   'items', 'drawing', 'sample', 'reviews', 'editGrant', 'editedBy', 'editedAt'])))));
+    }
+    match /deliveries/{d} {
+      allow read: if ok();
+      allow create: if ok() && (me().dept == 'IT'
+        || (me().dept == 'Logistics' && !locked(request.resource.data.poId)));
+      allow update: if ok() && (me().dept == 'IT'
+        || (me().dept == 'Logistics' && !locked(resource.data.poId)
+            && request.resource.data.poId == resource.data.poId)
+        || (me().dept == 'Sales and Marketing' && !locked(resource.data.poId)
+            && granted(po(resource.data.poId))
+            && changed().hasOnly(['poNumber', 'item', 'orderedQty'])));
+      allow delete: if ok() && (me().dept == 'IT'
+        || (me().dept == 'Logistics' && !locked(resource.data.poId)));
+    }
+    match /changeRequests/{r} {
+      allow read: if ok() && (me().dept == 'IT' || me().dept == 'Sales and Marketing');
+      allow create: if ok() && me().dept == 'Sales and Marketing'
+        && request.resource.data.uid == request.auth.uid && request.resource.data.status == 'Pending';
+      allow update: if ok() && (me().dept == 'IT'
+        || (resource.data.uid == request.auth.uid && resource.data.status == 'Approved'
+            && request.resource.data.status == 'Saved'
+            && changed().hasOnly(['status', 'savedAt', 'changes'])));
+    }
+    match /credentials/{u} {
+      allow read, write: if ok() && me().dept == 'IT';
+    }
+  }
+}
 -->
 
 <section id="login">
@@ -169,6 +222,13 @@ service cloud.firestore { match /databases/{db}/documents {
         <select id="w-flt" style="width:auto;margin:0"><option>Pending</option><option>Approved</option><option>All</option></select></div>
       <div class="err" id="werr"></div>
       <div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Delivery date</th><th>Status</th><th id="w-dh">Design remarks</th><th>Remarks</th><th>Actions</th></tr></thead><tbody id="wlist"></tbody></table></div>
+    </div>
+    <div id="v-req" class="hide">
+      <div class="row" style="margin-bottom:10px;justify-content:flex-start"><b>Change Request</b>
+        <input id="r-search" type="search" placeholder="Search PO #, customer, requester, reason, status..." style="flex:1;min-width:200px;max-width:380px;margin:0">
+        <select id="r-flt" style="width:auto;margin:0"><option>All</option><option>Pending</option><option>Approved</option><option>Saved</option><option>Rejected</option></select></div>
+      <div class="err" id="r-err"></div>
+      <div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>Requested</th><th>PO #</th><th>Customer</th><th>Requested by</th><th>Reason</th><th>Status</th><th>IT decision</th><th>Changes saved</th><th>Actions</th></tr></thead><tbody id="rlist"></tbody></table></div>
     </div>
     <div id="v-new" class="hide">
      <div class="card">
@@ -273,7 +333,7 @@ $("out").onclick = () => auth.signOut();
 $("menu").onclick = () => $("side").classList.toggle("open");
 
 auth.onAuthStateChanged(async u => {
-  if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers(); if (unsubDel) unsubDel();
+  if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers(); if (unsubDel) unsubDel(); if (unsubReq) { unsubReq(); unsubReq = null; } requests = [];
   if (!u) { me = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
   let snap;
   try { snap = await db.collection("users").doc(u.uid).get(); }
@@ -291,7 +351,7 @@ auth.onAuthStateChanged(async u => {
   $("login").classList.add("hide"); $("app").classList.remove("hide");
   $("whoName").textContent = me.name; $("who").textContent = me.dept;
   tab = me.dept === "IT" ? "users" : me.dept === "Sales and Marketing" ? "po" : "po";
-  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") startUsers(); startDeliveries();
+  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") startUsers(); startDeliveries(); startRequests();
 });
 
 // ---------- Tabs ----------
@@ -300,15 +360,15 @@ function buildTabs() {
   if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
   if (me.dept === "Design") t.push(["draw", "For Drawing"]);
   if (me.dept === "Production") t.push(["sample", "For Sample"]);
-  if (me.dept === "IT") t.unshift(["users", "User Accounts"]);
+  if (me.dept === "IT") { t.unshift(["users", "User Accounts"]); t.push(["req", "Change Request"]); }
   if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
-  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪" };
-  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${STAGE[k] ? `<span class="nbadge hide" id="${k}-badge"></span>` : ""}</button>`).join("");
-  updateBadge();
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝" };
+  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${STAGE[k] || k === "req" ? `<span class="nbadge hide" id="${k}-badge"></span>` : ""}</button>`).join("");
+  updateBadge(); reqBadge();
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "users", "del"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "users", "del", "req"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
   // For Drawing and For Sample share one screen
   $("v-draw").classList.toggle("hide", !STAGE[tab]);
   if (STAGE[tab]) renderDraw();
@@ -489,6 +549,7 @@ function openPO(id, keep) {
     const g = STAGE[myStage()];
     form = apv(p, me.dept) ? `<p class="mu">All items are approved by ${me.dept}.</p>` : `<p class="mu">Approve and add remarks per item in ${g.title}.</p><button type="button" id="po-stage">Open ${g.title}</button>`;
   }
+  if (!done && me.dept === "Sales and Marketing") form = salesForm(p);
   d.innerHTML = `<div class="row"><b>${esc(p.poNumber)}${p.customer ? " · " + esc(p.customer) : ""} <span class="chip Pending">${esc(p.type || "Creform")}</span></b><button class="g" id="cl">Close</button></div>
     <p class="mu">Received ${esc(p.dateReceived || "-")} · Delivery ${esc(p.deliveryDate)} · Created by ${esc(p.createdByName)}</p>
     <table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr class="mu"><td style="padding:4px 0">Item</td><td style="text-align:right">Quantity</td></tr>${(p.items || []).map((x, i) => `<tr style="border-top:1px solid var(--bd)"><td style="padding:6px 0">${esc(x.item)}${Object.keys(STAGE).filter(k => reached(p, i, k)).map(k => { const st = itemState(p, i, k); return `<div class="mu">${STAGE[k].dept}: ${st.approved ? "Approved" : "Pending"}${st.remarks ? " · " + esc(st.remarks) : ""}</div>`; }).join("")}</td><td style="text-align:right">${esc(x.qty)}</td></tr>`).join("")}</table>
@@ -501,6 +562,8 @@ function openPO(id, keep) {
   if ($("po-stage")) $("po-stage").onclick = () => {
     d.dataset.id = ""; d.close(); $("w-search").value = p.poNumber; $("w-flt").value = "Pending"; tab = myStage(); buildTabs();
   };
+  if ($("po-ask")) $("po-ask").onclick = () => askEdit(id);
+  if ($("po-sedit")) $("po-sedit").onclick = () => salesEdit(id);
   if ($("po-edit")) $("po-edit").onclick = () => editPO(id);
   if (!keep || !d.open) d.showModal();
 }
@@ -556,6 +619,133 @@ function editPO(id) {
       await b.commit();
     });
   $("e-add").onclick = () => $("e-items").insertAdjacentHTML("beforeend", itemFields({ item: "", qty: "" }, $("e-items").children.length));
+}
+
+// ---------- Change requests: Sales asks, IT approves, one save per approval ----------
+let requests = [], unsubReq = null;
+const stamp = () => firebase.firestore.FieldValue.serverTimestamp();
+const when = t => t && t.toMillis ? new Date(t.toMillis()).toLocaleString() : "";
+const openRequest = poId => requests.find(r => r.poId === poId && (r.status === "Pending" || r.status === "Approved"));
+function startRequests() {
+  $("r-search").value = ""; $("r-flt").value = "All";
+  if (!["IT", "Sales and Marketing"].includes(me.dept)) return;
+  unsubReq = db.collection("changeRequests").orderBy("createdAt", "desc").onSnapshot(s => {
+    requests = s.docs.map(d => ({ id: d.id, ...d.data() })); $("r-err").textContent = ""; renderRequests();
+    if ($("dlg").open && $("dlg").dataset.id) openPO($("dlg").dataset.id, true);
+  }, e => { $("r-err").textContent = "Cannot load change requests: " + e.message; });
+}
+function reqBadge() {
+  const b = $("req-badge"); if (!b) return;
+  const n = requests.filter(r => r.status === "Pending").length;
+  b.textContent = n; b.title = n + " requests waiting"; b.classList.toggle("hide", !n);
+}
+function renderRequests() {
+  reqBadge();
+  if (me.dept !== "IT") return;
+  const f = $("r-flt").value, t = $("r-search").value.trim().toLowerCase();
+  const list = requests.filter(r => (f === "All" || r.status === f) && (!t || [r.poNumber, r.customer, r.byName, r.reason, r.status, r.note, ...(r.changes || [])].join(" ").toLowerCase().includes(t)));
+  const color = { Pending: "Changes", Approved: "Approved", Rejected: "Rejected", Saved: "Pending" };
+  $("rlist").innerHTML = list.length ? list.map(r => `<tr><td>${esc(when(r.createdAt) || "-")}</td><td><b>${esc(r.poNumber)}</b></td><td>${esc(r.customer || "-")}</td><td>${esc(r.byName)}</td><td>${esc(r.reason)}</td>
+    <td><span class="chip ${color[r.status] || "Pending"}">${esc(r.status)}</span></td>
+    <td>${r.decidedBy ? `${esc(r.decidedBy)}<div class="mu">${esc(when(r.decidedAt))}</div>${r.note ? `<div>${esc(r.note)}</div>` : ""}` : "-"}</td>
+    <td>${(r.changes || []).map(c => `<div>${esc(c)}</div>`).join("") || "-"}</td>
+    <td>${r.status === "Pending" ? `<div class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="ok" data-yes="${r.id}">Approve</button><button type="button" class="no" data-no="${r.id}">Reject</button></div>` : "-"}</td></tr>`).join("")
+    : `<tr><td colspan="9" class="mu">${t || f !== "All" ? "No matching requests." : "No change requests yet."}</td></tr>`;
+  $("rlist").querySelectorAll("[data-yes]").forEach(b => b.onclick = () => decide(b.dataset.yes, true));
+  $("rlist").querySelectorAll("[data-no]").forEach(b => b.onclick = () => decide(b.dataset.no, false));
+}
+$("r-search").oninput = $("r-flt").onchange = () => renderRequests();
+function decide(id, yes) {
+  const r = requests.find(x => x.id === id); if (!r) return;
+  askModal(yes ? "Approve this edit request?" : "Reject this edit request?", [`${r.poNumber} · requested by ${r.byName}`, "Reason: " + r.reason],
+    `<label>Note to Sales (optional)</label><textarea id="m-note" rows="2"></textarea>`, yes ? "Yes, approve" : "Yes, reject", async () => {
+      if (requests.find(x => x.id === id)?.status !== "Pending") throw new Error("This request was already decided.");
+      const p = pos.find(x => x.id === r.poId);
+      if (yes && (!p || isDone(p))) throw new Error("This PO is completed or missing, so Sales cannot edit it. Reject the request instead.");
+      if (yes && p.editGrant) throw new Error("This PO already has an approved edit that has not been saved.");
+      const b = db.batch();
+      b.update(db.collection("changeRequests").doc(id), { status: yes ? "Approved" : "Rejected", decidedBy: me.name, decidedAt: stamp(), note: $("m-note").value.trim() });
+      if (yes) b.update(db.collection("pos").doc(r.poId), { editGrant: { uid: r.uid, name: r.byName, requestId: id } });
+      await b.commit();
+    });
+}
+// What Sales sees inside a PO
+function salesForm(p) {
+  const head = `<h4 style="margin-bottom:4px">Edit this PO</h4>`, g = p.editGrant;
+  if (g?.uid === me.uid) return head + `<p class="mu">IT approved your request. You can save once.</p><button type="button" id="po-sedit">Edit PO</button>`;
+  if (g) return head + `<p class="mu">${esc(g.name)} has an approved edit on this PO.</p>`;
+  const open = openRequest(p.id);
+  if (open?.status === "Pending") return head + `<p class="mu">Waiting for IT approval (requested by ${esc(open.byName)}).</p>`;
+  const last = requests.find(r => r.poId === p.id);
+  return head + (last?.status === "Rejected" ? `<p class="err">Last request was rejected${last.note ? ": " + esc(last.note) : "."}</p>` : `<p class="mu">Editing needs IT approval first.</p>`) + `<button type="button" id="po-ask">Request edit</button>`;
+}
+function askEdit(id) {
+  const p = pos.find(x => x.id === id); if (!p) return;
+  askModal("Request to edit " + p.poNumber, [], `<label>Reason for the change</label><textarea id="m-why" rows="3"></textarea>`, "Send to IT", async () => {
+    const reason = $("m-why").value.trim();
+    if (!reason) throw new Error("Type the reason for the change.");
+    if (openRequest(id)) throw new Error("There is already an open request for this PO.");
+    await db.collection("changeRequests").add({ poId: id, poNumber: p.poNumber, customer: p.customer || "", reason, uid: me.uid, byName: me.name, status: "Pending", createdAt: stamp() });
+  });
+}
+function salesEdit(id) {
+  const p = pos.find(x => x.id === id); if (!p || p.editGrant?.uid !== me.uid) return;
+  const items = p.items || [];
+  const itemFields = x => `<div class="grid"><div><label>Item</label><input class="e-in" value="${esc(x.item)}"></div><div><label>Quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
+  askModal("Edit " + p.poNumber, [],
+    `<p class="mu">You can save once. After saving, another change needs a new request. Changed or new items go back to Design for approval.</p>
+     <div class="grid"><div><label>PO type</label><select id="e-ty">${Object.keys(FLOW).map(t => `<option${t === (p.type || "Creform") ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+      <div><label>PO number</label><input id="e-po" value="${esc(p.poNumber)}"></div>
+      <div><label>Customer</label><input id="e-cus" value="${esc(p.customer || "")}"></div>
+      <div><label>Date received</label><input id="e-dr" type="date" value="${esc(p.dateReceived || "")}"></div>
+      <div><label>Delivery date</label><input id="e-dd" type="date" value="${esc(p.deliveryDate || "")}"></div></div>
+     <b>Items</b><div id="e-items">${items.map(itemFields).join("")}</div>
+     <button class="g" type="button" id="e-add" style="margin-bottom:12px">+ Add item</button>`, "Save changes", () => saveSalesEdit(id));
+  $("e-add").onclick = () => $("e-items").insertAdjacentHTML("beforeend", itemFields({ item: "", qty: "" }));
+}
+async function saveSalesEdit(id) {
+  const p = pos.find(x => x.id === id);
+  if (!p || p.editGrant?.uid !== me.uid) throw new Error("Your approval is no longer active. Send a new request.");
+  if (isDone(p)) throw new Error("This PO is now completed. Only IT can edit it.");
+  const v = k => $(k).value.trim(), items = p.items || [], recs = dels.filter(x => x.poId === id);
+  const head = { type: v("e-ty"), poNumber: v("e-po"), customer: v("e-cus"), dateReceived: v("e-dr"), deliveryDate: v("e-dd") };
+  if (!head.poNumber || !head.dateReceived || !head.deliveryDate) throw new Error("Fill in PO number, date received and delivery date.");
+  const next = [...$("e-items").children].map(r => ({ item: r.querySelector(".e-in").value.trim(), qty: Number(r.querySelector(".e-iq").value) }));
+  if (next.some(x => !x.item || !(x.qty > 0))) throw new Error("Every item needs a name and a quantity above 0.");
+  // Deliveries are matched to items by name, so a rename has to carry over to them
+  const rename = new Map(), ordered = new Map(), sent = new Map();
+  items.forEach((x, i) => {
+    if (rename.has(x.item) && rename.get(x.item) !== next[i].item && recs.some(r => r.item === x.item)) throw new Error(`Give both "${x.item}" lines the same new name.`);
+    rename.set(x.item, next[i].item);
+  });
+  next.forEach(x => ordered.set(x.item, (ordered.get(x.item) || 0) + x.qty));
+  recs.forEach(r => { const n = rename.get(r.item) ?? r.item; sent.set(n, (sent.get(n) || 0) + ful(r)); });
+  for (const [item, q] of sent) if (q > (ordered.get(item) || 0)) throw new Error(`${item}: ${q} already delivered, so the quantity cannot be lower.`);
+  // List what changed, for the IT record
+  const changes = [], label = { type: "PO type", poNumber: "PO number", customer: "Customer", dateReceived: "Date received", deliveryDate: "Delivery date" };
+  Object.keys(head).forEach(k => { const old = p[k] || (k === "type" ? "Creform" : ""); if (old !== head[k]) changes.push(`${label[k]}: ${old || "-"} → ${head[k] || "-"}`); });
+  const redo = next.map((x, i) => !items[i] || items[i].item !== x.item || Number(items[i].qty) !== x.qty);
+  next.forEach((x, i) => { if (redo[i]) changes.push(items[i] ? `Item: ${items[i].item} × ${items[i].qty} → ${x.item} × ${x.qty}` : `Added: ${x.item} × ${x.qty}`); });
+  if (!changes.length) throw new Error("Nothing was changed.");
+  // Unchanged items keep their approvals; changed or new ones start again
+  const data = { ...head, items: next, reviews: {}, editedBy: me.name, editedAt: stamp(), editGrant: firebase.firestore.FieldValue.delete() };
+  Object.entries(STAGE).forEach(([k, g]) => {
+    data[g.field] = {};
+    next.forEach((x, i) => {
+      const old = p[g.field]?.[i], st = items[i] ? itemState(p, i, k) : null;
+      data[g.field][i] = redo[i] ? { status: "Pending", remarks: "" }
+        : old || { status: st.approved ? "Approved" : "Pending", remarks: st.remarks === g.def ? "" : st.remarks };
+    });
+    if (next.every((x, i) => data[g.field][i].status === "Approved")) data.reviews[g.dept] = p.reviews?.[g.dept] || { status: "Approved", by: me.name, uid: me.uid };
+  });
+  const b = db.batch();
+  b.update(db.collection("pos").doc(id), data);
+  recs.forEach(r => {
+    const item = rename.get(r.item) ?? r.item, u = { poNumber: head.poNumber, item, orderedQty: ordered.get(item) ?? r.orderedQty };
+    if (u.poNumber !== r.poNumber || u.item !== r.item || u.orderedQty !== r.orderedQty) b.update(db.collection("deliveries").doc(r.id), u);
+  });
+  b.update(db.collection("changeRequests").doc(p.editGrant.requestId), { status: "Saved", savedAt: stamp(), changes });
+  await b.commit();
 }
 
 // ---------- Logistics: deliveries ----------
