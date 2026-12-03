@@ -55,7 +55,7 @@ service cloud.firestore { match /databases/{db}/documents {
 <section id="login" class="card">
   <h1>iShip <span>Logipack</span></h1>
   <p class="mu">Purchase Order Review. Sign in with the account created by IT.</p>
-  <label>Email</label><input id="em" type="email" autocomplete="username">
+  <label>Username</label><input id="em" type="text" autocomplete="username" autocapitalize="none" spellcheck="false">
   <label>Password</label><input id="pw" type="password" autocomplete="current-password">
   <div class="err" id="lerr"></div>
   <button id="lbtn" style="width:100%">Sign in</button>
@@ -90,7 +90,7 @@ service cloud.firestore { match /databases/{db}/documents {
       <div class="card"><b>Create account</b>
         <div class="grid" style="margin-top:10px">
           <div><label>Full name</label><input id="u-nm"></div>
-          <div><label>Email</label><input id="u-em" type="email"></div>
+          <div><label>Username (letters, numbers, . _ -)</label><input id="u-em" type="text" autocapitalize="none" spellcheck="false"></div>
           <div><label>Department</label><select id="u-dp"></select></div>
           <div><label>Temporary password (min 6)</label><input id="u-pw" type="text"></div>
         </div>
@@ -116,6 +116,9 @@ const FIREBASE_CONFIG = {
   appId: "1:606633724142:web:7eb179182e4f3d240f8bff"
 };
 const DEPTS = ["Logistics","Sales and Marketing","Design","QA","Impex","Accounting","HR","IT"];
+// Usernames are stored in Firebase as username@DOMAIN. Typing a full email (e.g. the first IT admin) also works.
+const USER_DOMAIN = "ishiplogipack.app";
+const toEmail = v => { v = v.trim().toLowerCase(); return v.includes("@") ? v : v + "@" + USER_DOMAIN; };
 firebase.initializeApp(FIREBASE_CONFIG);
 const auth = firebase.auth(), db = firebase.firestore();
 db.settings({ experimentalAutoDetectLongPolling: true, merge: true });
@@ -126,7 +129,7 @@ let me = null, pos = [], unsubPO = null, unsubUsers = null, tab = "po";
 // ---------- Auth (login only, no registration) ----------
 $("lbtn").onclick = async () => {
   $("lerr").textContent = "";
-  try { await auth.signInWithEmailAndPassword($("em").value.trim(), $("pw").value); }
+  try { await auth.signInWithEmailAndPassword(toEmail($("em").value), $("pw").value); }
   catch (e) { $("lerr").textContent = "Invalid email or password."; }
 };
 $("pw").onkeydown = e => { if (e.key === "Enter") $("lbtn").click(); };
@@ -233,24 +236,24 @@ $("n-save").onclick = async () => {
 $("u-dp").innerHTML = DEPTS.map(d => `<option>${d}</option>`).join("");
 $("u-save").onclick = async () => {
   const er = $("uerr"); er.textContent = "";
-  const name = $("u-nm").value.trim(), email = $("u-em").value.trim(), pw = $("u-pw").value;
-  if (!name || !email || pw.length < 6) { er.textContent = "Name, email and a 6+ character password are required."; return; }
+  const name = $("u-nm").value.trim(), username = $("u-em").value.trim().toLowerCase(), pw = $("u-pw").value;
+  if (!name || !username || pw.length < 6) { er.textContent = "Name, username and a 6+ character password are required."; return; }
+  if (!/^[a-z0-9._-]{3,30}$/.test(username)) { er.textContent = "Username: 3-30 characters, letters, numbers, . _ - only (no spaces or @)."; return; }
+  const email = toEmail(username);
   // Secondary app so IT stays signed in while the new account is created
   const sec = firebase.apps.find(a => a.name === "sec") || firebase.initializeApp(FIREBASE_CONFIG, "sec");
   try {
     const cred = await sec.auth().createUserWithEmailAndPassword(email, pw);
     await sec.auth().signOut();
-    await db.collection("users").doc(cred.user.uid).set({ name, email, dept: $("u-dp").value, active: true, createdBy: me.uid });
+    await db.collection("users").doc(cred.user.uid).set({ name, username, email, dept: $("u-dp").value, active: true, createdBy: me.uid });
     ["u-nm", "u-em", "u-pw"].forEach(k => $(k).value = "");
   } catch (e) { er.textContent = e.message; }
 };
 function startUsers() {
   unsubUsers = db.collection("users").orderBy("name").onSnapshot(s => {
     $("ulist").innerHTML = s.docs.map(d => { const u = d.data();
-      return `<div class="card row"><div><b>${esc(u.name)}</b> <span class="chip Pending">${esc(u.dept)}</span><div class="mu">${esc(u.email)}${u.active ? "" : " · disabled"}</div></div>
-      <div class="row"><button class="g" data-r="${esc(u.email)}">Send password reset</button>
-      ${d.id === me.uid ? "" : `<button class="${u.active ? "no" : "ok"}" data-t="${d.id}" data-a="${u.active}">${u.active ? "Disable" : "Enable"}</button>`}</div></div>`; }).join("");
-    $("ulist").querySelectorAll("[data-r]").forEach(b => b.onclick = async () => { await auth.sendPasswordResetEmail(b.dataset.r); b.textContent = "Sent"; });
+      return `<div class="card row"><div><b>${esc(u.name)}</b> <span class="chip Pending">${esc(u.dept)}</span><div class="mu">@${esc(u.username || u.email)}${u.active ? "" : " · disabled"}</div></div>
+      <div class="row">${d.id === me.uid ? "" : `<button class="${u.active ? "no" : "ok"}" data-t="${d.id}" data-a="${u.active}">${u.active ? "Disable" : "Enable"}</button>`}</div></div>`; }).join("");
     $("ulist").querySelectorAll("[data-t]").forEach(b => b.onclick = () => db.collection("users").doc(b.dataset.t).update({ active: b.dataset.a !== "true" }));
   });
 }
