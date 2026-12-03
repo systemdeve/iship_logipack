@@ -187,6 +187,10 @@ service cloud.firestore {
     match /credentials/{u} {
       allow read, write: if ok() && me().dept == 'IT';
     }
+    match /items/{i} {
+      allow read: if ok();
+      allow create, update, delete: if ok() && (me().dept == 'Sales and Marketing' || me().dept == 'IT');
+    }
   }
 }
 -->
@@ -255,6 +259,21 @@ service cloud.firestore {
       </tr></thead><tbody id="saved"></tbody></table>
     </div>
     </div>
+    <div id="v-items" class="hide">
+      <div class="card">
+        <b>Item List</b>
+        <p class="mu" style="margin:4px 0 10px">Add the names of your items here. They show up as suggestions when you create a New PO.</p>
+        <div class="grid" style="grid-template-columns:2fr auto;align-items:end">
+          <div><label>Item name</label><input id="i-nm" autocomplete="off" placeholder="Type the item name"></div>
+          <button id="i-add" type="button" style="margin-bottom:10px">+ Add to list</button>
+        </div>
+        <div class="err" id="ierr"></div>
+      </div>
+      <div class="row" style="margin-bottom:10px;justify-content:flex-start"><b>Saved items</b> <span class="mu" id="i-count"></span>
+        <input id="i-search" type="search" placeholder="Search items..." style="flex:1;min-width:200px;max-width:380px;margin:0"></div>
+      <div class="card" style="overflow-x:auto"><table class="tbl" style="min-width:0"><thead><tr><th style="width:60px">#</th><th>Item name</th><th>Added by</th><th>Actions</th></tr></thead><tbody id="ilist"></tbody></table></div>
+    </div>
+    <datalist id="item-names"></datalist>
     <div id="v-users" class="hide">
       <div class="card"><b>Create account</b>
         <div class="grid" style="margin-top:10px">
@@ -335,7 +354,7 @@ $("out").onclick = () => auth.signOut();
 $("menu").onclick = () => $("side").classList.toggle("open");
 
 auth.onAuthStateChanged(async u => {
-  if (unsubPO) unsubPO(); if (unsubUsers) unsubUsers(); if (unsubDel) unsubDel(); if (unsubReq) { unsubReq(); unsubReq = null; } requests = [];
+  if (unsubPO) unsubPO(); if (unsubItems) { unsubItems(); unsubItems = null; } itemsList = []; if (unsubUsers) unsubUsers(); if (unsubDel) unsubDel(); if (unsubReq) { unsubReq(); unsubReq = null; } requests = [];
   if (!u) { me = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
   let snap;
   try { snap = await db.collection("users").doc(u.uid).get(); }
@@ -353,24 +372,24 @@ auth.onAuthStateChanged(async u => {
   $("login").classList.add("hide"); $("app").classList.remove("hide");
   $("whoName").textContent = me.name; $("who").textContent = me.dept;
   tab = me.dept === "IT" ? "users" : me.dept === "Sales and Marketing" ? "po" : "po";
-  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") startUsers(); startDeliveries(); startRequests();
+  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") startUsers(); startDeliveries(); startRequests(); if (me.dept === "Sales and Marketing") startItems();
 });
 
 // ---------- Tabs ----------
 function buildTabs() {
   const t = [["po", "PO Review"]];
-  if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
+  if (me.dept === "Sales and Marketing") { t.push(["new", "New PO"]); t.push(["items", "Item List"]); }
   if (me.dept === "Design") t.push(["draw", "For Drawing"]);
   if (me.dept === "Production") t.push(["sample", "For Sample"]);
   if (me.dept === "IT") { t.unshift(["users", "User Accounts"]); t.push(["req", "Change Request"]); }
   if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
-  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝" };
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝", items: "🗂️" };
   $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${STAGE[k] || k === "req" ? `<span class="nbadge hide" id="${k}-badge"></span>` : ""}</button>`).join("");
   updateBadge(); reqBadge();
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "users", "del", "req"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "items", "users", "del", "req"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
   // For Drawing and For Sample share one screen
   $("v-draw").classList.toggle("hide", !STAGE[tab]);
   if (STAGE[tab]) renderDraw();
@@ -596,7 +615,7 @@ function openPO(id, keep) {
 function editPO(id) {
   const p = pos.find(x => x.id === id); if (!p || me.dept !== "IT") return;
   const recs = dels.filter(x => x.poId === id), items = p.items || [];
-  const itemFields = (x, i) => `<div class="grid" data-item="${i}"><div><label>Item</label><input class="e-in" value="${esc(x.item)}"></div><div><label>Ordered quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
+  const itemFields = (x, i) => `<div class="grid" data-item="${i}"><div><label>Item</label><input class="e-in" list="item-names" autocomplete="off" value="${esc(x.item)}"></div><div><label>Ordered quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
   askModal("Edit completed PO", [],
     `<div class="grid"><div><label>PO number</label><input id="e-po" value="${esc(p.poNumber)}"></div>
       <div><label>Customer</label><input id="e-cus" value="${esc(p.customer || "")}"></div>
@@ -716,7 +735,7 @@ function askEdit(id) {
 function salesEdit(id) {
   const p = pos.find(x => x.id === id); if (!p || p.editGrant?.uid !== me.uid) return;
   const items = p.items || [];
-  const itemFields = x => `<div class="grid"><div><label>Item</label><input class="e-in" value="${esc(x.item)}"></div><div><label>Quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
+  const itemFields = x => `<div class="grid"><div><label>Item</label><input class="e-in" list="item-names" autocomplete="off" value="${esc(x.item)}"></div><div><label>Quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
   askModal("Edit " + p.poNumber, [],
     `<p class="mu">You can save once. After saving, another change needs a new request. Changed or new items go back to Design for approval.</p>
      <div class="grid"><div><label>PO type</label><select id="e-ty">${Object.keys(FLOW).map(t => `<option${t === (p.type || "Creform") ? " selected" : ""}>${t}</option>`).join("")}</select></div>
@@ -1037,7 +1056,7 @@ $("d-save").onclick = () => {
 function itemRow(i = "", q = "") {
   const d = document.createElement("div");
   d.className = "grid"; d.style.gridTemplateColumns = "2fr 1fr auto"; d.style.alignItems = "end";
-  d.innerHTML = `<div><label>Item</label><input class="it-n" value="${esc(i)}"></div>
+  d.innerHTML = `<div><label>Item</label><input class="it-n" list="item-names" autocomplete="off" value="${esc(i)}"></div>
     <div><label>Quantity</label><input class="it-q" type="number" min="1" value="${esc(q)}"></div>
     <button class="g" type="button" style="margin-bottom:10px">Remove</button>`;
   d.querySelector("button").onclick = () => { if ($("n-items").children.length > 1) d.remove(); };
@@ -1075,6 +1094,75 @@ $("n-save").onclick = async () => {
   };
   c.showModal();
 };
+
+// ---------- Sales: Item List (names that can be picked when creating a PO) ----------
+let unsubItems = null, itemsList = [];
+const itemNm = x => String(x.name || "");
+function startItems() {
+  unsubItems = db.collection("items").onSnapshot(s => {
+    itemsList = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => itemNm(a).localeCompare(itemNm(b), undefined, { sensitivity: "base", numeric: true }));
+    $("item-names").innerHTML = itemsList.map(x => `<option value="${esc(itemNm(x))}"></option>`).join("");
+    renderItemList();
+  }, e => $("ilist").innerHTML = `<tr><td colspan="4" class="err">Cannot load items: ${esc(e.message)}</td></tr>`);
+}
+function renderItemList() {
+  const t = $("i-search").value.trim().toLowerCase();
+  const rows = itemsList.map((x, n) => ({ x, n: n + 1 })).filter(r => !t || itemNm(r.x).toLowerCase().includes(t));
+  $("i-count").textContent = itemsList.length ? `(${itemsList.length})` : "";
+  $("ilist").innerHTML = rows.length ? rows.map(({ x, n }) => `<tr style="cursor:default"><td>${n}</td><td><b>${esc(itemNm(x))}</b></td><td>${esc(x.createdByName || "-")}</td>
+    <td><div class="row" style="justify-content:flex-start;gap:6px"><button class="g" data-e="${x.id}">Edit</button><button class="no" data-d="${x.id}">Delete</button></div></td></tr>`).join("")
+    : `<tr><td colspan="4" class="mu" style="cursor:default">${t ? "No matching items." : "No items yet. Add the first one above."}</td></tr>`;
+  $("ilist").querySelectorAll("[data-e]").forEach(b => b.onclick = () => editItemName(b.dataset.e));
+  $("ilist").querySelectorAll("[data-d]").forEach(b => b.onclick = () => delItemName(b.dataset.d));
+}
+$("i-search").oninput = renderItemList;
+async function addItemName() {
+  const er = $("ierr"), name = $("i-nm").value.trim().replace(/\s+/g, " "); er.textContent = "";
+  if (!name) { er.textContent = "Enter the item name."; return; }
+  if (itemsList.some(x => itemNm(x).toLowerCase() === name.toLowerCase())) { er.textContent = `"${name}" is already in the list.`; return; }
+  $("i-add").disabled = true;
+  try {
+    await db.collection("items").add({ name, createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    $("i-nm").value = ""; $("i-nm").focus();
+  } catch (e) { er.textContent = e.message; }
+  $("i-add").disabled = false;
+}
+$("i-add").onclick = addItemName;
+$("i-nm").onkeydown = e => { if (e.key === "Enter") addItemName(); };
+function editItemName(id) {
+  const x = itemsList.find(r => r.id === id); if (!x) return;
+  const c = $("cfm");
+  c.innerHTML = `<b>Edit item name</b>
+    <p class="mu">POs that already use the old name are not changed.</p>
+    <label>Item name</label><input id="ie-nm" value="${esc(itemNm(x))}">
+    <div class="err" id="ieerr"></div>
+    <div class="row" style="justify-content:flex-end"><button class="g" id="ie-no">Cancel</button><button id="ie-yes">Save</button></div>`;
+  $("ie-no").onclick = () => c.close();
+  $("ie-yes").onclick = async () => {
+    const name = $("ie-nm").value.trim().replace(/\s+/g, " "), er = $("ieerr"); er.textContent = "";
+    if (!name) { er.textContent = "Enter the item name."; return; }
+    if (itemsList.some(r => r.id !== id && itemNm(r).toLowerCase() === name.toLowerCase())) { er.textContent = `"${name}" is already in the list.`; return; }
+    $("ie-yes").disabled = true;
+    try { await db.collection("items").doc(id).update({ name }); c.close(); }
+    catch (e) { er.textContent = e.message; $("ie-yes").disabled = false; }
+  };
+  c.showModal();
+}
+function delItemName(id) {
+  const x = itemsList.find(r => r.id === id); if (!x) return;
+  const c = $("cfm");
+  c.innerHTML = `<b>Delete this item?</b>
+    <p>${esc(itemNm(x))} will be removed from the list. POs that already use it are not changed.</p>
+    <div class="err" id="idel-err"></div>
+    <div class="row" style="justify-content:flex-end"><button class="g" id="id-no">Cancel</button><button class="no" id="id-yes">Yes, delete</button></div>`;
+  $("id-no").onclick = () => c.close();
+  $("id-yes").onclick = async () => {
+    $("id-yes").disabled = true;
+    try { await db.collection("items").doc(id).delete(); c.close(); }
+    catch (e) { $("idel-err").textContent = e.message; $("id-yes").disabled = false; }
+  };
+  c.showModal();
+}
 
 // ---------- IT: user management ----------
 $("u-dp").innerHTML = DEPTS.map(d => `<option>${d}</option>`).join("");
