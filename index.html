@@ -46,6 +46,7 @@ button:disabled{opacity:.4;cursor:default}
 .act button.tr{color:var(--prd);border-color:var(--pr)}
 @media(max-width:1000px){.filters{grid-template-columns:1fr}}
 @media(max-width:700px){.tbl.dk td{text-align:right}.act{justify-content:flex-end}}
+.nbadge{margin-left:auto;background:var(--red);color:#fff;border-radius:99px;font-size:12px;font-weight:700;padding:1px 8px}
 /* login */
 #login{max-width:400px;margin:10vh auto;padding:0 16px}
 #login .logo-img{display:block;width:100%;margin:0 auto 18px}
@@ -121,11 +122,15 @@ service cloud.firestore { match /databases/{db}/documents {
   function ok(){return request.auth!=null && me().active==true;}
   match /users/{u}{ allow read: if request.auth!=null && (request.auth.uid==u || me().dept=='IT');
                     allow write: if ok() && me().dept=='IT'; }
+  // A fully delivered PO is marked completed: true. After that only IT may change it or its deliveries.
+  function locked(id){return get(/databases/$(db)/documents/pos/$(id)).data.get('completed',false)==true;}
   match /pos/{p}{ allow read: if ok();
                   allow create: if ok() && me().dept=='Sales and Marketing';
-                  allow update: if ok(); }
+                  allow update: if ok() && (me().dept=='IT' || resource.data.get('completed',false)!=true); }
   match /deliveries/{d}{ allow read: if ok();
-                         allow create, update, delete: if ok() && me().dept=='Logistics'; }
+    allow create: if ok() && (me().dept=='IT' || (me().dept=='Logistics' && !locked(request.resource.data.poId)));
+    allow update: if ok() && (me().dept=='IT' || (me().dept=='Logistics' && !locked(resource.data.poId) && request.resource.data.poId==resource.data.poId));
+    allow delete: if ok() && (me().dept=='IT' || (me().dept=='Logistics' && !locked(resource.data.poId))); }
   match /credentials/{u}{ allow read, write: if ok() && me().dept=='IT'; }
 }}
 -->
@@ -152,10 +157,18 @@ service cloud.firestore { match /databases/{db}/documents {
   <main id="main">
     <div class="top"><button class="g" id="menu">☰</button><h2 id="title"></h2><img class="logo-img" alt="iShip Logipack"></div>
     <div id="v-po">
-      <div class="row" style="margin-bottom:10px"><b>Purchase Orders</b>
+      <div class="subtabs"><button type="button" data-posub="open" class="on">☰ Current PO</button><button type="button" data-posub="done">✔ Completed PO</button></div>
+      <div class="row" style="margin-bottom:10px"><b id="po-head">Purchase Orders</b>
         <input id="po-search" placeholder="Search PO #, customer, item, status, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
         <select id="flt" style="width:auto"><option>All</option><option>Pending</option><option>Approved</option><option>Needs my review</option></select></div>
       <div id="polist"></div>
+    </div>
+    <div id="v-draw" class="hide">
+      <div class="row" style="margin-bottom:10px;justify-content:flex-start"><b>For Drawing</b>
+        <input id="w-search" type="search" placeholder="Search PO #, customer, item, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
+        <select id="w-flt" style="width:auto;margin:0"><option>Pending</option><option>Approved</option><option>All</option></select></div>
+      <div class="err" id="werr"></div>
+      <div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Delivery date</th><th>Status</th><th>Remarks</th><th>Actions</th></tr></thead><tbody id="wlist"></tbody></table></div>
     </div>
     <div id="v-new" class="hide">
      <div class="card">
@@ -278,21 +291,23 @@ auth.onAuthStateChanged(async u => {
   $("login").classList.add("hide"); $("app").classList.remove("hide");
   $("whoName").textContent = me.name; $("who").textContent = me.dept;
   tab = me.dept === "IT" ? "users" : me.dept === "Sales and Marketing" ? "po" : "po";
-  buildTabs(); startPO(); if (me.dept === "IT") startUsers(); if (me.dept === "Logistics") startDeliveries();
+  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") startUsers(); startDeliveries();
 });
 
 // ---------- Tabs ----------
 function buildTabs() {
   const t = [["po", "PO Review"]];
   if (me.dept === "Sales and Marketing") t.push(["new", "New PO"]);
+  if (me.dept === "Design") t.push(["draw", "For Drawing"]);
   if (me.dept === "IT") t.unshift(["users", "User Accounts"]);
   if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
-  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚" };
-  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}</button>`).join("");
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐" };
+  $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${k === "draw" ? `<span class="nbadge hide" id="draw-badge"></span>` : ""}</button>`).join("");
+  updateBadge();
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "users", "del"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "users", "del", "draw"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
 }
 
 // ---------- Purchase orders ----------
@@ -313,35 +328,138 @@ const overall = p => { const q = req(p); if (!q.length) return "No approval need
 const cls = o => o === "No approval needed" ? "Approved" : o;
 function startPO() {
   unsubPO = db.collection("pos").orderBy("createdAt", "desc").onSnapshot(s => {
-    pos = s.docs.map(d => ({ id: d.id, ...d.data() })); renderPO();
-    if ($("dlg").open && $("dlg").dataset.id) openPO($("dlg").dataset.id, true);
+    pos = s.docs.map(d => ({ id: d.id, ...d.data() })); posReady = true; refresh();
   }, e => $("polist").innerHTML = `<p class="err">${esc(e.message)}</p>`);
 }
+// ---------- Design: For Drawing (approval and remarks per item) ----------
+const DEF_REMARK = "For drawing";
+const needsDrawing = p => req(p).includes("Design");
+// State of one item. POs approved or remarked before per-item review keep that result.
+function drawOf(p, i) {
+  const e = p.drawing?.[i], old = p.reviews?.Design;
+  const approved = e ? e.status === "Approved" : old?.status === "Approved";
+  const remarks = e ? e.remarks || "" : old?.remarks || "";
+  return { approved, remarks: remarks || (approved ? "" : DEF_REMARK), by: e?.by };
+}
+const drawRows = () => pos.filter(p => needsDrawing(p) && !isDone(p)).flatMap(p => (p.items || []).map((x, i) => ({ p, x, i, key: p.id + "|" + i, ...drawOf(p, i) })));
+function updateBadge() {
+  const b = $("draw-badge"); if (!b) return;
+  const n = drawRows().filter(r => !r.approved).length;
+  b.textContent = n; b.title = n + " items to update"; b.classList.toggle("hide", !n);
+}
+const typed = new Map(); // remarks being typed, kept while the list refreshes
+function renderDraw() {
+  updateBadge();
+  const f = $("w-flt").value, t = $("w-search").value.trim().toLowerCase();
+  const list = drawRows().filter(r => (f === "All" || r.approved === (f === "Approved")) && (!t || [r.p.poNumber, r.p.type || "Creform", r.p.customer, r.x.item, r.remarks, r.p.deliveryDate].join(" ").toLowerCase().includes(t)));
+  const a = document.activeElement, focus = a?.dataset?.w, caret = focus ? a.selectionStart : 0;
+  $("wlist").innerHTML = list.length ? list.map(r => `<tr><td><b>${esc(r.p.poNumber)}</b></td><td>${esc(r.p.type || "Creform")}</td><td>${esc(r.p.customer || "-")}</td>
+    <td>${esc(r.x.item)}</td><td>${esc(r.x.qty)}</td><td>${esc(r.p.deliveryDate)}</td>
+    <td><span class="chip ${r.approved ? "Approved" : "Pending"}">${r.approved ? "Approved" : "Pending"}</span></td>
+    <td>${r.approved ? esc(r.remarks || "-") : `<input data-w="${esc(r.key)}" value="${esc(typed.get(r.key) ?? r.remarks)}" aria-label="Remarks for ${esc(r.x.item)}" style="min-width:180px;margin:0">`}</td>
+    <td>${r.approved ? `<span class="mu">${esc(r.by || "")}</span>` : `<div class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="g" data-ws="${esc(r.key)}">Save remarks</button><button type="button" class="ok" data-wa="${esc(r.key)}">Approve</button></div>`}</td></tr>`).join("")
+    : `<tr><td colspan="9" class="mu">${t ? "No matching items." : f === "Pending" ? "No items waiting for drawing." : "No items."}</td></tr>`;
+  const L = $("wlist"), find = k => list.find(r => r.key === k);
+  const input = k => [...L.querySelectorAll("[data-w]")].find(x => x.dataset.w === k);
+  L.querySelectorAll("[data-w]").forEach(el => el.oninput = () => typed.set(el.dataset.w, el.value));
+  L.querySelectorAll("[data-ws]").forEach(b => b.onclick = async () => {
+    const r = find(b.dataset.ws); $("werr").textContent = ""; b.disabled = true;
+    try { await saveDrawing(r, input(r.key).value, false); }
+    catch (e) { $("werr").textContent = e.message; b.disabled = false; }
+  });
+  L.querySelectorAll("[data-wa]").forEach(b => b.onclick = () => {
+    const r = find(b.dataset.wa), text = input(r.key).value;
+    askModal("Approve this item?", [`${r.p.poNumber} · ${r.x.item} × ${r.x.qty}`, ...(text.trim() && text.trim() !== DEF_REMARK ? ["Remarks: " + text.trim()] : [])], "", "Yes, approve", () => saveDrawing(r, text, true));
+  });
+  if (focus && input(focus)) { input(focus).focus(); input(focus).setSelectionRange(caret, caret); }
+}
+// Saves one item. When the last item is approved, the PO's Design approval is set, so Production can start.
+async function saveDrawing(r, text, approve) {
+  const ref = db.collection("pos").doc(r.p.id);
+  let remarks = text.trim();
+  if (remarks === DEF_REMARK) remarks = "";
+  await db.runTransaction(async tx => {
+    const p = { id: r.p.id, ...(await tx.get(ref)).data() };
+    if (drawOf(p, r.i).approved) throw new Error("This item is already approved.");
+    const base = { by: me.name, uid: me.uid, at: firebase.firestore.FieldValue.serverTimestamp() };
+    const data = { ["drawing." + r.i]: { ...base, status: approve ? "Approved" : "Pending", remarks } };
+    if (approve && (p.items || []).every((x, i) => i === r.i || drawOf(p, i).approved)) data["reviews.Design"] = { ...base, status: "Approved" };
+    tx.update(ref, data);
+  });
+  typed.delete(r.key);
+}
+$("w-search").oninput = $("w-flt").onchange = () => renderDraw();
+
+// Remarks shown in the PO tables: Design's per item, then the latest from other departments
+function remarkList(p) {
+  const out = [];
+  if (needsDrawing(p)) (p.items || []).forEach((x, i) => {
+    const d = drawOf(p, i);
+    if (d.remarks && (d.approved || !isDone(p))) out.push({ dept: "Design", item: x.item, text: d.remarks });
+  });
+  const lr = latestRemark(p);
+  if (lr) out.push(lr);
+  return out;
+}
+const remarkCell = p => remarkList(p).map(r => `<div><b>${esc(r.dept)}${r.item ? " · " + esc(r.item) : ""}:</b> ${esc(r.text)}${r.by ? `<div class="mu">${esc(r.by)} · ${new Date(r.t).toLocaleString()}</div>` : ""}</div>`).join("") || `<span class="mu">-</span>`;
+
+// ---------- Completed POs ----------
+let posReady = false, delsReady = false, poSub = "open", syncTimer = null;
+// Completed = every item on the PO has been fully delivered
+function fullyDelivered(p) {
+  const need = new Map();
+  (p.items || []).forEach(x => need.set(x.item, (need.get(x.item) || 0) + (Number(x.qty) || 0)));
+  return need.size > 0 && [...need].every(([item, qty]) => doneQty(p.id, item) >= qty);
+}
+const isDone = p => !!p && (delsReady ? fullyDelivered(p) : p.completed === true);
+const locked = poId => me.dept !== "IT" && isDone(pos.find(p => p.id === poId));
+const doneDate = p => dels.filter(x => x.poId === p.id && ful(x) > 0).map(x => x.deliveryDate).sort().pop() || "-";
+function refresh() {
+  renderPO(); renderDraw();
+  if ($("dlg").open && $("dlg").dataset.id) openPO($("dlg").dataset.id, true);
+  clearTimeout(syncTimer); syncTimer = setTimeout(syncCompleted, 300);
+}
+// Saves the completed mark on the PO, which is what the database rules check
+function syncCompleted() {
+  if (!me || !posReady || !delsReady || !["Logistics", "IT"].includes(me.dept)) return;
+  pos.forEach(p => {
+    const d = fullyDelivered(p);
+    if (d === (p.completed === true) || (!d && me.dept !== "IT")) return;
+    db.collection("pos").doc(p.id).update({ completed: d }).catch(e => console.warn("Could not mark PO " + p.poNumber, e));
+  });
+}
+function showPoSub(k) {
+  poSub = k;
+  document.querySelectorAll("[data-posub]").forEach(b => b.classList.toggle("on", b.dataset.posub === k));
+  $("flt").classList.toggle("hide", k === "done");
+  $("po-head").textContent = k === "done" ? "Completed Purchase Orders" : "Purchase Orders";
+}
+document.querySelectorAll("[data-posub]").forEach(b => b.onclick = () => { showPoSub(b.dataset.posub); renderPO(); });
 $("flt").onchange = () => renderPO();
 $("po-search").oninput = () => renderPO();
 function renderPO() {
-  const f = $("flt").value;
+  const completed = poSub === "done", f = completed ? "All" : $("flt").value;
   const t = $("po-search").value.trim().toLowerCase();
-  const text = p => { const lr = latestRemark(p); return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), lr ? lr.dept + " " + lr.text : ""].join(" ").toLowerCase(); };
-  const list = pos.filter(p => (f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f) && (!t || text(p).includes(t)));
+  const text = p => { return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), completed ? "Delivered " + doneDate(p) : "", remarkList(p).map(r => r.dept + " " + r.text).join(" ")].join(" ").toLowerCase(); };
+  const list = pos.filter(p => isDone(p) === completed && (f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f) && (!t || text(p).includes(t)));
   const row = p => {
-    const o = overall(p), q = req(p), it = p.items || [], lr = latestRemark(p), n = q.filter(d => apv(p, d)).length;
+    const o = overall(p), q = req(p), it = p.items || [], n = q.filter(d => apv(p, d)).length;
     return `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td>
       <td>${it.map(x => esc(x.item)).join("<br>")}</td><td>${it.map(x => esc(x.qty)).join("<br>")}</td>
       <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td>
-      <td><span class="chip ${cls(o)}">${o}</span></td><td>${q.length ? n + "/" + q.length : "-"}</td>
-      <td>${lr ? `<b>${esc(lr.dept)}:</b> ${esc(lr.text)}<div class="mu">${esc(lr.by)} · ${new Date(lr.t).toLocaleString()}</div>` : `<span class="mu">-</span>`}</td></tr>`;
+      <td><span class="chip ${completed ? "Approved" : cls(o)}">${completed ? "Delivered" : o}</span></td><td>${completed ? esc(doneDate(p)) : q.length ? n + "/" + q.length : "-"}</td>
+      <td>${remarkCell(p)}</td></tr>`;
   };
   $("polist").innerHTML = `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr>
-    <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>Approved</th><th>Latest remarks</th>
-    </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : "No purchase orders."}</td></tr>`}</tbody></table></div>`;
+    <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>${completed ? "Delivered on" : "Approved"}</th><th>Latest remarks</th>
+    </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : completed ? "No completed purchase orders yet." : "No purchase orders."}</td></tr>`}</tbody></table></div>`;
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
-  renderSaved(); renderItems(); if (me.dept === "Logistics") renderDels();
+  renderSaved(); renderItems(); renderDels();
 }
 function latestRemark(p) {
   let best = null;
   for (const [dept, rv] of Object.entries(p.reviews || {})) {
-    if (rv.status !== "Approved" && rv.remarks) {
+    if (dept !== "Design" && rv.status !== "Approved" && rv.remarks) {
       const t = rv.at && rv.at.toMillis ? rv.at.toMillis() : Date.now();
       if (!best || t > best.t) best = { dept, t, text: rv.remarks, by: rv.by };
     }
@@ -350,12 +468,12 @@ function latestRemark(p) {
 }
 function renderSaved() {
   $("saved").innerHTML = pos.length ? pos.map(p => {
-    const o = overall(p), it = p.items || [], lr = latestRemark(p);
+    const o = overall(p), it = p.items || [];
     return `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td>
       <td>${it.map(x => esc(x.item)).join("<br>")}</td><td>${it.map(x => esc(x.qty)).join("<br>")}</td>
       <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td>
-      <td><span class="chip ${cls(o)}">${o}</span></td>
-      <td>${lr ? `<b>${esc(lr.dept)}:</b> ${esc(lr.text)}<div class="mu">${esc(lr.by)} · ${new Date(lr.t).toLocaleString()}</div>` : `<span class="mu">-</span>`}</td></tr>`;
+      <td><span class="chip ${isDone(p) ? "Approved" : cls(o)}">${isDone(p) ? "Delivered" : o}</span></td>
+      <td>${remarkCell(p)}</td></tr>`;
   }).join("") : `<tr><td colspan="9" class="mu">No saved purchase orders yet.</td></tr>`;
   $("saved").querySelectorAll("[data-id]").forEach(tr => tr.onclick = () => openPO(tr.dataset.id));
 }
@@ -363,7 +481,12 @@ function openPO(id, keep) {
   const p = pos.find(x => x.id === id); if (!p) return;
   const q = req(p), my = p.reviews?.[me.dept], d = $("dlg"); d.dataset.id = id;
   let form = "";
-  if (q.includes(me.dept)) {
+  const done = isDone(p);
+  if (done) form = `<p class="mu">✔ This PO is fully delivered. Only IT can edit it.</p>${me.dept === "IT" ? `<button type="button" id="po-edit">Edit PO</button>` : ""}`;
+  else if (me.dept === "Design" && q.includes("Design")) {
+    form = apv(p, "Design") ? `<p class="mu">All items are approved by Design.</p>` : `<p class="mu">Approve and add remarks per item in For Drawing.</p><button type="button" id="po-draw">Open For Drawing</button>`;
+  }
+  else if (q.includes(me.dept)) {
     form = `<h4 style="margin-bottom:4px">Your review (${esc(me.dept)})</h4>`;
     if (apv(p, me.dept)) form += `<p class="mu">You approved this PO.</p>`;
     else if (waiting(p, me.dept)) form += `<p class="mu">Waiting for Design approval before Production can review.</p>`;
@@ -373,13 +496,17 @@ function openPO(id, keep) {
   }
   d.innerHTML = `<div class="row"><b>${esc(p.poNumber)}${p.customer ? " · " + esc(p.customer) : ""} <span class="chip Pending">${esc(p.type || "Creform")}</span></b><button class="g" id="cl">Close</button></div>
     <p class="mu">Received ${esc(p.dateReceived || "-")} · Delivery ${esc(p.deliveryDate)} · Created by ${esc(p.createdByName)}</p>
-    <table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr class="mu"><td style="padding:4px 0">Item</td><td style="text-align:right">Quantity</td></tr>${(p.items || []).map(x => `<tr style="border-top:1px solid var(--bd)"><td style="padding:6px 0">${esc(x.item)}</td><td style="text-align:right">${esc(x.qty)}</td></tr>`).join("")}</table>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr class="mu"><td style="padding:4px 0">Item</td><td style="text-align:right">Quantity</td></tr>${(p.items || []).map((x, i) => `<tr style="border-top:1px solid var(--bd)"><td style="padding:6px 0">${esc(x.item)}${q.includes("Design") ? `<div class="mu">Design: ${drawOf(p, i).approved ? "Approved" : "Pending"}${drawOf(p, i).remarks ? " · " + esc(drawOf(p, i).remarks) : ""}</div>` : ""}</td><td style="text-align:right">${esc(x.qty)}</td></tr>`).join("")}</table>
     <b>Approvals</b>
     ${q.length ? q.map(x => { const rv = p.reviews?.[x], ok = rv?.status === "Approved"; return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--bd)">
-      <span>${x}${!ok && rv?.remarks ? `<div class="mu">Remarks: ${esc(rv.remarks)} — ${esc(rv.by)}</div>` : ""}</span>
+      <span>${x}${x !== "Design" && !ok && rv?.remarks ? `<div class="mu">Remarks: ${esc(rv.remarks)} — ${esc(rv.by)}</div>` : ""}</span>
       <span class="chip ${ok ? "Approved" : "Pending"}">${ok ? "Approved" : "Pending"}</span></div>`; }).join("") : `<p class="mu">Material Supply: no department approval needed.</p>`}
     ${form}`;
   $("cl").onclick = () => { d.dataset.id = ""; d.close(); };
+  if ($("po-draw")) $("po-draw").onclick = () => {
+    d.dataset.id = ""; d.close(); $("w-search").value = p.poNumber; $("w-flt").value = "Pending"; tab = "draw"; buildTabs(); renderDraw();
+  };
+  if ($("po-edit")) $("po-edit").onclick = () => editPO(id);
   d.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => {
     const c = $("rc").value.trim(), base = { by: me.name, uid: me.uid, at: firebase.firestore.FieldValue.serverTimestamp() };
     try {
@@ -394,6 +521,60 @@ function openPO(id, keep) {
   });
   if (!keep || !d.open) d.showModal();
 }
+// ---------- IT: edit a completed PO ----------
+function editPO(id) {
+  const p = pos.find(x => x.id === id); if (!p || me.dept !== "IT") return;
+  const recs = dels.filter(x => x.poId === id), items = p.items || [];
+  const itemFields = (x, i) => `<div class="grid" data-item="${i}"><div><label>Item</label><input class="e-in" value="${esc(x.item)}"></div><div><label>Ordered quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
+  askModal("Edit completed PO", [],
+    `<div class="grid"><div><label>PO number</label><input id="e-po" value="${esc(p.poNumber)}"></div>
+      <div><label>Customer</label><input id="e-cus" value="${esc(p.customer || "")}"></div>
+      <div><label>Date received</label><input id="e-dr" type="date" value="${esc(p.dateReceived || "")}"></div>
+      <div><label>Delivery date</label><input id="e-dd" type="date" value="${esc(p.deliveryDate || "")}"></div></div>
+     <b>Items</b><div id="e-items">${items.map(itemFields).join("")}</div>
+     <button class="g" type="button" id="e-add" style="margin-bottom:12px">+ Add item</button>
+     <div><b>Deliveries</b></div>
+     ${recs.map((x, i) => `<div data-rec="${i}" style="border-top:1px solid var(--bd);padding-top:8px"><div class="mu">${esc(x.item)}</div><div class="grid">
+       <div><label>Delivery date</label><input class="e-dt" type="date" value="${esc(x.deliveryDate)}"></div>
+       <div><label>Status</label><select class="e-st">${statusOptions(x.status)}</select></div>
+       <div><label>Scheduled quantity</label><input class="e-q" type="number" min="1" value="${esc(x.qty)}"></div>
+       <div><label>Fulfilled (Partial Delivery only)</label><input class="e-f" type="number" min="1" value="${x.status === "Partial Delivery" ? ful(x) : ""}"></div></div>
+       <label>Remarks</label><input class="e-rm" value="${esc(x.remarks || "")}"></div>`).join("")}`,
+    "Save changes", async () => {
+      const v = k => $(k).value.trim();
+      if (!v("e-po") || !v("e-dr") || !v("e-dd")) throw new Error("Fill in PO number, date received and delivery date.");
+      const next = [...$("e-items").children].map(r => ({ item: r.querySelector(".e-in").value.trim(), qty: Number(r.querySelector(".e-iq").value) }));
+      if (next.some(x => !x.item || !(x.qty > 0))) throw new Error("Every item needs a name and a quantity above 0.");
+      // Deliveries are matched to items by name, so a rename has to carry over to them
+      const rename = new Map();
+      items.forEach((x, i) => {
+        if (rename.has(x.item) && rename.get(x.item) !== next[i].item && recs.some(r => r.item === x.item)) throw new Error(`Give both "${x.item}" lines the same new name.`);
+        rename.set(x.item, next[i].item);
+      });
+      const ordered = new Map(), total = new Map();
+      next.forEach(x => ordered.set(x.item, (ordered.get(x.item) || 0) + x.qty));
+      const updates = recs.map((r, i) => {
+        const box = $("cfm").querySelector(`[data-rec="${i}"]`), g = c => box.querySelector(c).value.trim();
+        const item = rename.get(r.item) ?? r.item, qty = Number(g(".e-q")), st = g(".e-st"), dt = g(".e-dt");
+        if (!(qty > 0) || !dt) throw new Error(`${item}: each delivery needs a date and a quantity above 0.`);
+        const f = st === "Delivered" ? qty : st === "Partial Delivery" ? Number(g(".e-f")) : 0;
+        if (st === "Partial Delivery" && !(f > 0 && f < qty)) throw new Error(`${item}: enter a fulfilled quantity above 0 and below ${qty}.`);
+        total.set(item, (total.get(item) || 0) + f);
+        return { id: r.id, data: { poNumber: v("e-po"), item, qty, fulfilledQty: f, status: st, deliveryDate: dt, remarks: g(".e-rm"), orderedQty: ordered.get(item) ?? r.orderedQty } };
+      });
+      for (const [item, f] of total) if (f > (ordered.get(item) || 0)) throw new Error(`${item}: delivered ${f} is more than the ordered ${ordered.get(item) || 0}.`);
+      const completed = [...ordered].every(([item, qty]) => (total.get(item) || 0) >= qty);
+      const b = db.batch();
+      b.update(db.collection("pos").doc(id), {
+        poNumber: v("e-po"), customer: v("e-cus"), dateReceived: v("e-dr"), deliveryDate: v("e-dd"), items: next, completed,
+        editedBy: me.name, editedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      updates.forEach(u => b.update(db.collection("deliveries").doc(u.id), u.data));
+      await b.commit();
+    });
+  $("e-add").onclick = () => $("e-items").insertAdjacentHTML("beforeend", itemFields({ item: "", qty: "" }, $("e-items").children.length));
+}
+
 // ---------- Logistics: deliveries ----------
 let dels = [], unsubDel = null;
 const DSTAT = ["Delivered", "Draft", "Partial Delivery", "Cancelled"];
@@ -471,7 +652,7 @@ function syncAll(id, n, total) { $(id).checked = total > 0 && n === total; $(id)
 function startDeliveries() {
   picked.clear(); hPicked.clear(); resetFilters(); showSub("cur");
   unsubDel = db.collection("deliveries").orderBy("createdAt", "desc").onSnapshot(s => {
-    dels = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDels(); renderItems();
+    dels = s.docs.map(d => ({ id: d.id, ...d.data() })); delsReady = true; refresh();
   }, e => $("dlist").innerHTML = `<tr><td colspan="11" class="err">${esc(e.message)}</td></tr>`);
 }
 function showSub(k) {
@@ -485,7 +666,7 @@ const leftOf = x => x.status === "Cancelled" ? 0 : Math.max((Number(x.qty) || 0)
 const num = n => (Number(n) || 0).toFixed(2);
 const BADGE = { "Delivered": "var(--ok)", "Draft": "var(--mu)", "Partial Delivery": "var(--wa)", "Cancelled": "var(--no)" };
 function renderDels() {
-  for (const id of hPicked) if (!dels.some(x => x.id === id)) hPicked.delete(id);
+  for (const id of hPicked) if (!dels.some(x => x.id === id && !locked(x.poId))) hPicked.delete(id);
   // The date narrows the list first; the search then looks through every column of what is left
   const dt = $("f-dt").value, words = $("f-q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   shownDels = dels.filter(x => {
@@ -496,12 +677,12 @@ function renderDels() {
   const filtered = dt || words.length;
   $("dlist").innerHTML = shownDels.length ? shownDels.map(x => {
     const t = x.transport, info = t ? [t.vehicle, t.driver, t.notes].filter(Boolean).join(" · ") : "";
-    return `<tr data-r="${x.id}"><td><input type="checkbox" data-h="${x.id}" aria-label="Select delivery"${hPicked.has(x.id) ? " checked" : ""}></td>
+    return `<tr data-r="${x.id}"><td><input type="checkbox" data-h="${x.id}" aria-label="Select delivery"${hPicked.has(x.id) ? " checked" : ""}${locked(x.poId) ? " disabled" : ""}></td>
     <td>${esc(x.poNumber)}</td><td>${esc(x.item)}</td><td>${esc(x.deliveryDate)}</td>
     <td>${num(x.qty)}</td><td>${num(ful(x))}</td><td>${num(leftOf(x))}</td><td>${esc(custOf(x) || "-")}</td>
     <td><span class="badge" style="background:${BADGE[x.status] || "var(--mu)"}">${esc(x.status)}</span></td>
     <td>${esc(x.remarks || "")}${info ? `<div class="mu">🚚 ${esc(info)}</div>` : ""}</td>
-    <td><div class="act"><button type="button" data-st="${x.id}">✎<br>Status</button><button type="button" class="tr" data-tr="${x.id}">🚚<br>Transport</button></div></td></tr>`;
+    <td>${locked(x.poId) ? `<span class="mu">🔒 Completed</span>` : `<div class="act"><button type="button" data-st="${x.id}">✎<br>Status</button><button type="button" class="tr" data-tr="${x.id}">🚚<br>Transport</button></div>`}</td></tr>`;
   }).join("") : `<tr><td colspan="11" class="mu">${filtered ? "No matching deliveries." : "No deliveries yet."}</td></tr>`;
   $("dlist").querySelectorAll("[data-h]").forEach(c => c.onchange = () => { c.checked ? hPicked.add(c.dataset.h) : hPicked.delete(c.dataset.h); countDels(); });
   $("dlist").querySelectorAll("tr[data-r]").forEach(tr => tr.onclick = e => {
@@ -529,14 +710,14 @@ function countDels() {
   const hidden = [...hPicked].filter(id => !shownDels.some(x => x.id === id)).length;
   $("h-count").textContent = hPicked.size + " selected" + (hidden ? " (" + hidden + " hidden by filter)" : "");
   $("h-apply").disabled = !hPicked.size;
-  syncAll("h-all", shownDels.filter(x => hPicked.has(x.id)).length, shownDels.length);
+  syncAll("h-all", shownDels.filter(x => hPicked.has(x.id)).length, shownDels.filter(x => !locked(x.poId)).length);
 }
 $("h-form").onsubmit = e => e.preventDefault();
 $("f-dt").oninput = $("f-dt").onchange = $("f-q").oninput = () => renderDels();
 $("h-reset").onclick = () => { resetFilters(); renderDels(); };
 $("h-all").onchange = () => {
   const on = $("h-all").checked; $("herr").textContent = "";
-  shownDels.forEach(x => on ? hPicked.add(x.id) : hPicked.delete(x.id));
+  shownDels.filter(x => !locked(x.poId)).forEach(x => on ? hPicked.add(x.id) : hPicked.delete(x.id));
   renderDels();
 };
 // Downloads the rows currently shown as a CSV file, which Excel opens directly
@@ -593,6 +774,7 @@ function statusModal(recs) {
       const changes = recs.map((r, i) => {
         const x = dels.find(d => d.id === r.id);
         if (!x) throw new Error("A selected delivery no longer exists.");
+        if (locked(x.poId)) throw new Error(`${name(x)}: this PO is completed. Only IT can edit it.`);
         return { x, f: fulfilledFor(st, Number(x.qty), i, name(x)) };
       });
       const bad = overLimit(changes);
@@ -611,6 +793,7 @@ function transportModal(x) {
     `<label>Vehicle / plate number</label><input id="m-veh" value="${esc(t.vehicle || "")}">
      <label>Driver</label><input id="m-drv" value="${esc(t.driver || "")}">
      <label>Notes</label><textarea id="m-nt" rows="2">${esc(t.notes || "")}</textarea>`, "Save", async () => {
+      if (locked(x.poId)) throw new Error("This PO is completed. Only IT can edit it.");
       await db.collection("deliveries").doc(x.id).update({ transport: { vehicle: $("m-veh").value.trim(), driver: $("m-drv").value.trim(), notes: $("m-nt").value.trim() } });
     });
 }
