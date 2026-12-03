@@ -384,11 +384,16 @@ function fillItems() {
   showInfo();
 }
 function showInfo() {
-  const { p, x } = selItem(), done = x ? doneQty(p.id, x.item) : 0;
-  $("d-info").textContent = x ? `Ordered: ${x.qty} · Delivered so far: ${done} · Remaining: ${x.qty - done}` : "";
+  const { p, x } = selItem(), done = x ? doneQty(p.id, x.item) : 0, left = x ? Math.max(x.qty - done, 0) : 0;
+  let t = x ? `Ordered: ${x.qty} · Delivered so far: ${done} · Remaining: ${left}` : "";
+  $("d-q").max = x ? left : "";
+  // Typing more than the remaining quantity is replaced by the maximum automatically
+  if (x && $("d-q").value !== "" && Number($("d-q").value) > left) { $("d-q").value = left; t += " · Quantity set to the maximum allowed."; }
+  $("d-info").textContent = t;
 }
 $("d-po").onchange = fillItems;
 $("d-it").onchange = showInfo;
+$("d-q").oninput = showInfo;
 function startDeliveries() {
   unsubDel = db.collection("deliveries").orderBy("createdAt", "desc").onSnapshot(s => {
     dels = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDels(); showInfo();
