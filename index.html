@@ -23,28 +23,27 @@ button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}butto
 .mu{color:var(--mu);font-size:13px}.err{color:var(--no);font-size:13px;min-height:18px}
 .hide{display:none!important}
 .tbl{width:100%;border-collapse:collapse;font-size:14px;min-width:900px}
-.tbl th{text-align:left;color:var(--mu);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em;padding:8px;border-bottom:2px solid var(--bd);white-space:nowrap}
+.tbl th{background:#e6f3e6;text-align:left;color:var(--prd);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em;padding:8px;border-bottom:2px solid var(--pr);white-space:nowrap}
 .tbl td{padding:9px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
 .tbl tbody tr{cursor:pointer}.tbl tbody tr:hover{background:#eef3ef}
 /* deliveries */
-.subtabs{display:flex;gap:8px;border-bottom:1px solid #2b3442;margin-bottom:14px;flex-wrap:wrap}
+.subtabs{display:flex;gap:8px;border-bottom:1px solid var(--bd);margin-bottom:14px;flex-wrap:wrap}
 .subtabs button{background:transparent;color:var(--mu);font-weight:600;font-size:13px;text-transform:uppercase;border-radius:0;border-bottom:3px solid transparent;padding:11px 14px}
 .subtabs button.on{color:var(--tx);border-bottom-color:var(--red)}
-.bar{background:#1a1a1a;color:#fff;border-radius:8px 8px 0 0;padding:12px 18px;text-transform:uppercase;font-weight:700;font-size:18px}
-.bar button{font-size:12px;text-transform:uppercase;background:transparent;border:1px solid #2fbf71;color:#2fbf71}
+.bar{background:var(--prd);color:#fff;border-radius:8px 8px 0 0;padding:12px 18px;text-transform:uppercase;font-weight:700;font-size:18px}
+.bar button{font-size:12px;text-transform:uppercase;background:transparent;border:1px solid #fff;color:#fff}
 .panel{background:var(--card);padding:16px 18px 6px;margin-bottom:12px;box-shadow:0 1px 6px #0000000d}
 .filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:8px 14px;align-items:end}
 .filters .row{margin-bottom:10px;gap:8px}
-button.blue{background:#0d6efd}
-button.out{background:transparent;color:#0d6efd;border:1px solid #0d6efd}
+button.out{background:transparent;color:var(--prd);border:1px solid var(--pr)}
 button:disabled{opacity:.4;cursor:default}
 .tbl.dk{background:var(--card)}
-.tbl.dk th{white-space:normal;background:#1a1a1a;color:#fff;text-align:center;vertical-align:middle;border:1px solid #3a3a3a;border-top:0}
+.tbl.dk th{white-space:normal;text-align:center;vertical-align:middle}
 .tbl.dk td{text-align:center;vertical-align:middle}
 .badge{display:inline-block;padding:2px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#fff;text-transform:uppercase;white-space:nowrap}
 .act{display:flex;gap:4px;justify-content:center}
-.act button{background:transparent;font-size:12px;text-transform:uppercase;padding:6px 8px;color:var(--tx);border:1px solid var(--tx)}
-.act button.tr{color:#0891b2;border-color:#22b8d6}
+.act button{background:transparent;font-size:12px;text-transform:uppercase;padding:6px 8px;color:var(--tx);border:1px solid var(--bd)}
+.act button.tr{color:var(--prd);border-color:var(--pr)}
 @media(max-width:1000px){.filters{grid-template-columns:1fr}}
 @media(max-width:700px){.tbl.dk td{text-align:right}.act{justify-content:flex-end}}
 /* login */
@@ -202,7 +201,7 @@ service cloud.firestore { match /databases/{db}/documents {
           <div><label>Planned Delivery Date</label><input id="f-dt" type="date"></div>
           <div><label>PO Number</label><input id="f-po" placeholder="PO Number"></div>
           <div><label>Customer</label><input id="f-cu" placeholder="Customer"></div>
-          <div class="row"><button class="blue">Filter</button><button class="g" type="button" id="h-reset">Reset</button></div>
+          <div class="row"><button>Filter</button><button class="g" type="button" id="h-reset">Reset</button></div>
         </form>
         <div class="row" style="justify-content:flex-start;margin-bottom:8px"><button class="out" type="button" id="h-apply" disabled>Update Status</button><span class="mu" id="h-count"></span></div>
         <div class="err" id="herr"></div>
@@ -486,7 +485,7 @@ function resetFilters() { $("h-form").reset(); filt = { dt: "", po: "", cu: "" }
 const custOf = x => pos.find(p => p.id === x.poId)?.customer || "";
 const leftOf = x => x.status === "Cancelled" ? 0 : Math.max((Number(x.qty) || 0) - ful(x), 0);
 const num = n => (Number(n) || 0).toFixed(2);
-const BADGE = { "Delivered": "#2f8f2f", "Draft": "#6c757d", "Partial Delivery": "#b26a00", "Cancelled": "#c62828" };
+const BADGE = { "Delivered": "var(--ok)", "Draft": "var(--mu)", "Partial Delivery": "var(--wa)", "Cancelled": "var(--no)" };
 function renderDels() {
   for (const id of hPicked) if (!dels.some(x => x.id === id)) hPicked.delete(id);
   shownDels = dels.filter(x => (!filt.dt || x.deliveryDate === filt.dt)
@@ -497,7 +496,7 @@ function renderDels() {
     return `<tr data-r="${x.id}"><td><input type="checkbox" data-h="${x.id}" aria-label="Select delivery"${hPicked.has(x.id) ? " checked" : ""}></td>
     <td>${esc(x.poNumber)}</td><td>${esc(x.item)}</td><td>${esc(x.deliveryDate)}</td>
     <td>${num(x.qty)}</td><td>${num(ful(x))}</td><td>${num(leftOf(x))}</td><td>${esc(custOf(x) || "-")}</td>
-    <td><span class="badge" style="background:${BADGE[x.status] || "#6c757d"}">${esc(x.status)}</span></td>
+    <td><span class="badge" style="background:${BADGE[x.status] || "var(--mu)"}">${esc(x.status)}</span></td>
     <td>${esc(x.remarks || "")}${info ? `<div class="mu">🚚 ${esc(info)}</div>` : ""}</td>
     <td><div class="act"><button type="button" data-st="${x.id}">✎<br>Status</button><button type="button" class="tr" data-tr="${x.id}">🚚<br>Transport</button></div></td></tr>`;
   }).join("") : `<tr><td colspan="11" class="mu">${filtered ? "No matching deliveries." : "No deliveries yet."}</td></tr>`;
