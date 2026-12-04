@@ -131,6 +131,25 @@ button:focus-visible,a:focus-visible,summary:focus-visible,[tabindex]:focus-visi
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--bd);border-top-color:var(--pr);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:8px}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.spin,.toast{animation:none}#side{transition:none}}
+/* calendar */
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;background:var(--bd);border:1px solid var(--bd);border-radius:8px;overflow:hidden}
+.cal .dow{background:var(--th);color:var(--prt);font-size:12px;font-weight:700;text-transform:uppercase;text-align:center;padding:6px 2px}
+.cal .day{background:var(--card);color:var(--tx);min-height:112px;padding:4px;border:0;border-radius:0;display:flex;flex-direction:column;gap:2px;align-items:stretch;text-align:left;font:inherit;cursor:pointer}
+.cal .day:hover{background:var(--hv);filter:none}
+.cal .day.out{background:var(--bg);opacity:.65}
+.cal .day.sel{outline:2px solid var(--pr);outline-offset:-2px}
+.cal .dh{display:flex;justify-content:space-between;align-items:center}
+.cal .dn{font-size:13px;font-weight:600}
+.cal .day.today .dn{background:var(--pr);color:#fff;border-radius:99px;padding:0 7px}
+.cal .cnt{display:none;background:var(--pr);color:#fff;border-radius:99px;font-size:11px;padding:0 6px}
+.cal .ev{display:block;font-size:11px;line-height:1.35;padding:1px 5px;border-radius:4px;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cal .ev.due{background:transparent!important;color:var(--tx);border:1px dashed var(--mu)}
+.cal .ev.x{text-decoration:line-through;opacity:.7}
+.cal .more{font-size:11px;color:var(--mu)}
+.calrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid var(--bd);cursor:pointer}
+.calrow:hover{background:var(--hv)}
+.calrow:last-child{border-bottom:0}
+@media(max-width:700px){.cal .ev,.cal .more{display:none}.cal .cnt{display:inline-block}.cal .day{min-height:54px;padding:3px}}
 /* dark mode */
 body.dark{--bg:#121614;--card:#1c211e;--tx:#e8ede9;--mu:#9aa59e;--bd:#2f3732;--pr:#3a9d3a;--prd:#2f7d2f;--prt:#8fd68f;--ok:#3aa63a;--no:#e05252;--wa:#d08a1a;--sb:#1a1f1c;--th:#243127;--hv:#252d28;--sub:#202722;color-scheme:dark}
 body.dark .logo-img{background:#fff;border-radius:8px;padding:4px}
@@ -327,8 +346,28 @@ service cloud.firestore {
       <div class="card" style="overflow-x:auto"><table class="tbl" style="min-width:0"><thead><tr><th style="width:60px">#</th><th>Item name</th><th>Used on</th><th>Added by</th><th>Actions</th></tr></thead><tbody id="ilist"></tbody></table></div>
     </div>
     <datalist id="item-names"></datalist>
-    <div id="v-sugg" class="hide">
+    <div id="v-cal" class="hide">
       <div class="card">
+        <div class="row" style="gap:10px">
+          <div class="row" style="justify-content:flex-start;gap:6px">
+            <button class="g" id="cal-prev" type="button" aria-label="Previous month">‹</button>
+            <button class="g" id="cal-today" type="button">Today</button>
+            <button class="g" id="cal-next" type="button" aria-label="Next month">›</button>
+            <b id="cal-title" style="font-size:18px;margin-left:8px"></b>
+          </div>
+          <div class="row" style="justify-content:flex-end;gap:8px">
+            <select id="cal-st" aria-label="Delivery status" style="width:auto;margin:0"></select>
+            <input id="cal-q" type="search" placeholder="Search customer, PO, item..." style="width:230px;max-width:100%;margin:0">
+            <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="cal-po"> Show PO due dates</label>
+          </div>
+        </div>
+        <div class="mu" id="cal-sum" style="margin-top:8px"></div>
+      </div>
+      <div class="card" style="padding:8px"><div id="cal-grid" class="cal"></div></div>
+      <div class="card" id="cal-day"></div>
+    </div>
+    <div id="v-sugg" class="hide">
+      <div class="card" id="sg-form">
         <b>Send a suggestion</b>
         <p class="mu" style="margin:4px 0 10px">Tell us how to make this system or our work better. Your name and department are sent with it. Only the IT department can read suggestions.</p>
         <div class="grid">
@@ -488,8 +527,9 @@ function buildTabs() {
   if (me.dept === "Production") t.push(["sample", "For Sample"]);
   if (me.dept === "IT") { t.unshift(["users", "User Accounts"]); t.push(["req", "Change Request"]); t.push(["logs", "Activity Log"]); }
   if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
+  t.push(["cal", "Calendar"]);
   t.push(["sugg", "Suggestions"]);
-  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝", items: "🗂️", logs: "🕘", sugg: "💡" };
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝", items: "🗂️", logs: "🕘", sugg: "💡", cal: "📅" };
   const ADMIN = me.dept === "IT" ? ["users", "req", "logs", "sugg"] : ["users", "req", "logs"], ops = t.filter(x => !ADMIN.includes(x[0])), adm = t.filter(x => ADMIN.includes(x[0]));
   const btn = ([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"${k === tab ? ' aria-current="page"' : ""}><span aria-hidden="true">${ic[k]}</span>${l}${STAGE[k] || k === "req" || (k === "sugg" && me.dept === "IT") ? `<span class="nbadge hide" id="${k}-badge"></span>` : ""}</button>`;
   const grp = (n, a) => a.length ? (ops.length && adm.length ? `<div class="grp">${n}</div>` : "") + a.map(btn).join("") : "";
@@ -498,7 +538,8 @@ function buildTabs() {
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "items", "users", "del", "req", "logs", "sugg"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "items", "users", "del", "req", "logs", "sugg", "cal"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  if (tab === "cal") renderCal();
   // For Drawing and For Sample share one screen
   $("v-draw").classList.toggle("hide", !STAGE[tab]);
   if (STAGE[tab]) renderDraw();
@@ -1063,6 +1104,7 @@ function renderDels() {
   $("dlist").querySelectorAll("[data-st]").forEach(b => b.onclick = () => statusModal(dels.filter(x => x.id === b.dataset.st)));
   $("dlist").querySelectorAll("[data-tr]").forEach(b => b.onclick = () => transportModal(dels.find(x => x.id === b.dataset.tr)));
   countDels();
+  if (tab === "cal") renderCal();
 }
 // Returns a message if the new fulfilled quantities would exceed an ordered quantity.
 // changes: [{ x: record, f: new fulfilled quantity }]
@@ -1363,6 +1405,47 @@ function delItemName(id) {
   c.showModal();
 }
 
+// ---------- Calendar: scheduled deliveries by day, with the customer name ----------
+const ymd = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+let calY = new Date().getFullYear(), calM = new Date().getMonth(), calSel = ymd(new Date());
+$("cal-st").innerHTML = `<option value="">All statuses</option>` + DSTAT.map(x => `<option>${esc(x)}</option>`).join("");
+const calLab = e => e.cust || "PO " + e.po;
+const calTip = e => `${e.cust || "No customer name"} · PO ${e.po} · ${e.item} × ${e.qty} · ${e.status}`;
+function calEvents() {
+  const q = $("cal-q").value.trim().toLowerCase(), st = $("cal-st").value, ev = [];
+  dels.forEach(x => { if (x.deliveryDate) ev.push({ date: x.deliveryDate, cust: custOf(x), po: x.poNumber, poId: x.poId, item: x.item, qty: x.qty, status: x.status, kind: "del" }); });
+  if ($("cal-po").checked && !st) pos.filter(p => !isDone(p) && p.deliveryDate).forEach(p => ev.push({ date: p.deliveryDate, cust: p.customer || "", po: p.poNumber, poId: p.id, item: (p.items || []).map(i => i.item).join(", "), qty: (p.items || []).reduce((a, i) => a + (Number(i.qty) || 0), 0), status: "PO due", kind: "due" }));
+  return ev.filter(e => (!st || e.status === st) && (!q || [e.cust, e.po, e.item, e.status].join(" ").toLowerCase().includes(q)));
+}
+function renderCal(focusSel) {
+  const evs = calEvents(), by = new Map();
+  evs.forEach(e => { if (!by.has(e.date)) by.set(e.date, []); by.get(e.date).push(e); });
+  const first = new Date(calY, calM, 1), start = new Date(calY, calM, 1 - first.getDay()), today = ymd(new Date());
+  const weeks = Math.ceil((first.getDay() + new Date(calY, calM + 1, 0).getDate()) / 7), mk = calY + "-" + String(calM + 1).padStart(2, "0");
+  const inMonth = evs.filter(e => e.date.startsWith(mk) && e.kind === "del");
+  $("cal-title").textContent = first.toLocaleDateString([], { month: "long", year: "numeric" });
+  $("cal-sum").textContent = `${inMonth.length} scheduled deliver${inMonth.length === 1 ? "y" : "ies"} this month`;
+  let h = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(d => `<div class="dow">${d}</div>`).join("");
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), k = ymd(d), list = by.get(k) || [];
+    h += `<button type="button" class="day${d.getMonth() !== calM ? " out" : ""}${k === today ? " today" : ""}${k === calSel ? " sel" : ""}" data-d="${k}" aria-label="${esc(d.toDateString())}, ${list.length} scheduled"><span class="dh"><span class="dn">${d.getDate()}</span>${list.length ? `<span class="cnt">${list.length}</span>` : ""}</span>`
+      + list.slice(0, 3).map(e => `<span class="ev${e.kind === "due" ? " due" : ""}${e.status === "Cancelled" ? " x" : ""}" style="background:${BADGE[e.status] || "var(--mu)"}" title="${esc(calTip(e))}">${esc(calLab(e))}</span>`).join("")
+      + (list.length > 3 ? `<span class="more">+${list.length - 3} more</span>` : "") + `</button>`;
+  }
+  $("cal-grid").innerHTML = h;
+  if (focusSel) { const b = $("cal-grid").querySelector(`[data-d="${calSel}"]`); if (b) b.focus(); }
+  const dl = by.get(calSel) || [], dd = new Date(calSel + "T00:00:00");
+  $("cal-day").innerHTML = `<b>${esc(dd.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</b> <span class="mu">${dl.length} scheduled</span>`
+    + (dl.length ? dl.map(e => `<div class="calrow" data-po="${esc(e.poId)}" tabindex="0" role="button" aria-label="Open PO ${esc(e.po)}"><div><b>${esc(e.cust || "No customer name")}</b><div class="mu">PO ${esc(e.po)} · ${esc(e.item)} × ${esc(e.qty)}</div></div><span class="badge${e.kind === "due" ? "" : ""}" style="background:${BADGE[e.status] || "var(--mu)"}">${esc(e.status)}</span></div>`).join("") : `<p class="mu" style="margin:8px 0 0">Nothing scheduled on this day.</p>`);
+  $("cal-day").querySelectorAll("[data-po]").forEach(r => { r.onclick = () => openPO(r.dataset.po); r.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPO(r.dataset.po); } }; });
+}
+$("cal-grid").onclick = e => { const b = e.target.closest("[data-d]"); if (b) { calSel = b.dataset.d; renderCal(true); } };
+const calGo = n => { calM += n; if (calM < 0) { calM = 11; calY--; } if (calM > 11) { calM = 0; calY++; } renderCal(); };
+$("cal-prev").onclick = () => calGo(-1);
+$("cal-next").onclick = () => calGo(1);
+$("cal-today").onclick = () => { const n = new Date(); calY = n.getFullYear(); calM = n.getMonth(); calSel = ymd(n); renderCal(); };
+$("cal-st").onchange = $("cal-po").onchange = $("cal-q").oninput = () => renderCal();
+
 // ---------- Suggestions: everyone can send one, only IT can read them ----------
 let unsubSugg = null, suggList = [];
 const SG_CATS = ["Improvement to this system", "Problem / bug", "New feature", "Process or workflow", "Other"];
@@ -1371,6 +1454,7 @@ $("sg-dept").innerHTML = `<option value="">All departments</option>` + DEPTS.map
 function initSugg() {
   $("sg-sub").value = $("sg-msg").value = ""; $("sg-err").textContent = "";
   $("sg-inbox").classList.toggle("hide", me.dept !== "IT");
+  $("sg-form").classList.toggle("hide", me.dept === "IT");
   if (me.dept !== "IT") return;
   $("sglist").innerHTML = loadRow(8);
   unsubSugg = db.collection("suggestions").orderBy("createdAt", "desc").limit(500).onSnapshot(s => {
