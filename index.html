@@ -274,6 +274,19 @@ service cloud.firestore {
       <div class="card" style="overflow-x:auto"><table class="tbl" style="min-width:0"><thead><tr><th style="width:60px">#</th><th>Item name</th><th>Added by</th><th>Actions</th></tr></thead><tbody id="ilist"></tbody></table></div>
     </div>
     <datalist id="item-names"></datalist>
+    <div id="v-logs" class="hide">
+      <div class="card">
+        <b>Activity Log</b>
+        <p class="mu" style="margin:4px 0 10px">Every action by every department is recorded here. Choose a department to see its most recent activity. Records cannot be edited or deleted.</p>
+        <div class="row" style="justify-content:flex-start;gap:10px;flex-wrap:wrap">
+          <div><label>Department</label><select id="l-dept" style="margin:0"></select></div>
+          <div style="flex:1;min-width:200px;max-width:380px"><label>Search</label><input id="l-search" type="search" placeholder="User, action, PO number..." style="margin:0"></div>
+          <span class="mu" id="l-count"></span>
+        </div>
+      </div>
+      <div class="card" style="overflow-x:auto"><table class="tbl" style="min-width:760px"><thead><tr><th style="width:150px">When</th><th>Department</th><th>User</th><th>Action</th><th>Details</th></tr></thead><tbody id="llist"></tbody></table></div>
+      <div class="row" style="justify-content:center;margin-top:10px"><button class="g" id="l-more">Load older records</button></div>
+    </div>
     <div id="v-users" class="hide">
       <div class="card"><b>Create account</b>
         <div class="grid" style="margin-top:10px">
@@ -341,21 +354,26 @@ const auth = firebase.auth(), db = firebase.firestore();
 db.settings({ experimentalAutoDetectLongPolling: true, merge: true });
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let me = null, pos = [], unsubPO = null, unsubUsers = null, tab = "po";
+let me = null, pos = [], unsubPO = null, unsubUsers = null, tab = "po", justLoggedIn = false;
+// ---------- Activity log: every action is recorded in the "logs" collection (add-only, IT reads it) ----------
+const logData = (action, details) => ({ uid: me.uid, name: me.name, dept: me.dept, action, details: String(details || ""), at: firebase.firestore.FieldValue.serverTimestamp() });
+const logRef = () => db.collection("logs").doc();
+const logAct = (action, details) => me ? db.collection("logs").add(logData(action, details)).catch(e => console.warn("Could not write the log:", e.message)) : Promise.resolve();
 
 // ---------- Auth (login only, no registration) ----------
 $("lbtn").onclick = async () => {
   $("lerr").textContent = "";
+  justLoggedIn = true;
   try { await auth.signInWithEmailAndPassword(toEmail($("em").value), $("pw").value); }
-  catch (e) { $("lerr").textContent = "Invalid email or password."; }
+  catch (e) { justLoggedIn = false; $("lerr").textContent = "Invalid email or password."; }
 };
 $("pw").onkeydown = e => { if (e.key === "Enter") $("lbtn").click(); };
-$("out").onclick = () => auth.signOut();
+$("out").onclick = async () => { await logAct("Logged out"); auth.signOut(); };
 $("menu").onclick = () => $("side").classList.toggle("open");
 
 auth.onAuthStateChanged(async u => {
-  if (unsubPO) unsubPO(); if (unsubItems) { unsubItems(); unsubItems = null; } itemsList = []; if (unsubUsers) unsubUsers(); if (unsubDel) unsubDel(); if (unsubReq) { unsubReq(); unsubReq = null; } requests = [];
-  if (!u) { me = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
+  if (unsubPO) unsubPO(); if (unsubItems) { unsubItems(); unsubItems = null; } itemsList = []; if (unsubUsers) unsubUsers(); if (unsubLogs) { unsubLogs(); unsubLogs = null; } logsList = []; if (unsubDel) unsubDel(); if (unsubReq) { unsubReq(); unsubReq = null; } requests = [];
+  if (!u) { me = null; justLoggedIn = false; $("app").classList.add("hide"); $("login").classList.remove("hide"); return; }
   let snap;
   try { snap = await db.collection("users").doc(u.uid).get(); }
   catch (e) {
@@ -371,8 +389,9 @@ auth.onAuthStateChanged(async u => {
   me = { uid: u.uid, ...snap.data() };
   $("login").classList.add("hide"); $("app").classList.remove("hide");
   $("whoName").textContent = me.name; $("who").textContent = me.dept;
+  if (justLoggedIn) { justLoggedIn = false; logAct("Logged in"); }
   tab = me.dept === "IT" ? "users" : me.dept === "Sales and Marketing" ? "po" : "po";
-  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") startUsers(); startDeliveries(); startRequests(); if (me.dept === "Sales and Marketing") startItems();
+  buildTabs(); typed.clear(); $("w-search").value = ""; posReady = delsReady = false; pos = []; dels = []; showPoSub("open"); startPO(); if (me.dept === "IT") { startUsers(); startLogs(); } startDeliveries(); startRequests(); if (me.dept === "Sales and Marketing") startItems();
 });
 
 // ---------- Tabs ----------
@@ -381,15 +400,15 @@ function buildTabs() {
   if (me.dept === "Sales and Marketing") { t.push(["new", "New PO"]); t.push(["items", "Item List"]); }
   if (me.dept === "Design") t.push(["draw", "For Drawing"]);
   if (me.dept === "Production") t.push(["sample", "For Sample"]);
-  if (me.dept === "IT") { t.unshift(["users", "User Accounts"]); t.push(["req", "Change Request"]); }
+  if (me.dept === "IT") { t.unshift(["users", "User Accounts"]); t.push(["req", "Change Request"]); t.push(["logs", "Activity Log"]); }
   if (me.dept === "Logistics") t.push(["del", "Deliveries"]);
-  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝", items: "🗂️" };
+  const ic = { po: "📋", new: "➕", users: "👥", del: "🚚", draw: "📐", sample: "🧪", req: "📝", items: "🗂️", logs: "🕘" };
   $("tabs").innerHTML = t.map(([k, l]) => `<button data-k="${k}" class="${k === tab ? "on" : ""}"><span>${ic[k]}</span>${l}${STAGE[k] || k === "req" ? `<span class="nbadge hide" id="${k}-badge"></span>` : ""}</button>`).join("");
   updateBadge(); reqBadge();
   $("title").textContent = (t.find(x => x[0] === tab) || t[0])[1];
   $("side").classList.remove("open");
   $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.k; buildTabs(); });
-  ["po", "new", "items", "users", "del", "req"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
+  ["po", "new", "items", "users", "del", "req", "logs"].forEach(k => $("v-" + k).classList.toggle("hide", k !== tab));
   // For Drawing and For Sample share one screen
   $("v-draw").classList.toggle("hide", !STAGE[tab]);
   if (STAGE[tab]) renderDraw();
@@ -479,6 +498,8 @@ async function saveDrawing(r, text, approve) {
     const data = { [g.field + "." + r.i]: { ...base, status: approve ? "Approved" : "Pending", remarks } };
     if (approve && (p.items || []).every((x, i) => i === r.i || itemState(p, i, k).approved)) data["reviews." + g.dept] = { ...base, status: "Approved" };
     tx.update(ref, data);
+    const all = approve && data["reviews." + g.dept];
+    tx.set(logRef(), logData(approve ? `Approved item (${g.dept})` : `Saved remarks (${g.dept})`, `${r.p.poNumber} · ${r.x.item} × ${r.x.qty}${remarks ? "\nRemarks: " + remarks : ""}${all ? "\n" + g.dept + " has approved every item on this PO." : ""}`));
   });
   typed.delete(r.key);
 }
@@ -660,6 +681,7 @@ function editPO(id) {
         editedBy: me.name, editedAt: firebase.firestore.FieldValue.serverTimestamp()
       });
       updates.forEach(u => b.update(db.collection("deliveries").doc(u.id), u.data));
+      b.set(logRef(), logData("Edited PO (IT)", `${v("e-po")}${v("e-cus") ? " · " + v("e-cus") : ""}\nItems: ${next.map(x => x.item + " × " + x.qty).join(", ")}\nDeliveries updated: ${updates.length}`));
       await b.commit();
     });
   $("e-add").onclick = () => $("e-items").insertAdjacentHTML("beforeend", itemFields({ item: "", qty: "" }, $("e-items").children.length));
@@ -710,6 +732,7 @@ function decide(id, yes) {
       const b = db.batch();
       b.update(db.collection("changeRequests").doc(id), { status: yes ? "Approved" : "Rejected", decidedBy: me.name, decidedAt: stamp(), note: $("m-note").value.trim() });
       if (yes) b.update(db.collection("pos").doc(r.poId), { editGrant: { uid: r.uid, name: r.byName, requestId: id } });
+      b.set(logRef(), logData(yes ? "Approved edit request" : "Rejected edit request", `${r.poNumber} · requested by ${r.byName}\nReason: ${r.reason}${$("m-note").value.trim() ? "\nNote: " + $("m-note").value.trim() : ""}`));
       await b.commit();
     });
 }
@@ -730,6 +753,7 @@ function askEdit(id) {
     if (!reason) throw new Error("Type the reason for the change.");
     if (openRequest(id)) throw new Error("There is already an open request for this PO.");
     await db.collection("changeRequests").add({ poId: id, poNumber: p.poNumber, customer: p.customer || "", reason, uid: me.uid, byName: me.name, status: "Pending", createdAt: stamp() });
+    logAct("Requested PO edit", `${p.poNumber}\nReason: ${reason}`);
   });
 }
 function salesEdit(id) {
@@ -789,6 +813,7 @@ async function saveSalesEdit(id) {
     if (u.poNumber !== r.poNumber || u.item !== r.item || u.orderedQty !== r.orderedQty) b.update(db.collection("deliveries").doc(r.id), u);
   });
   b.update(db.collection("changeRequests").doc(p.editGrant.requestId), { status: "Saved", savedAt: stamp(), changes });
+  b.set(logRef(), logData("Edited PO", `${head.poNumber}\n${changes.join("\n")}`));
   await b.commit();
   saveNewItemNames(next.map(x => x.item));
 }
@@ -1000,6 +1025,7 @@ function statusModal(recs) {
       if (bad) throw new Error(bad);
       const b = db.batch();
       changes.forEach(({ x, f }) => b.update(db.collection("deliveries").doc(x.id), { status: st, fulfilledQty: f, ...(one || rm ? { remarks: rm } : {}) }));
+      b.set(logRef(), logData("Updated delivery status", changes.map(({ x, f }) => `${x.poNumber} · ${x.item} × ${x.qty}: ${x.status || "-"} → ${st} (delivered ${f})`).join("\n") + (rm ? "\nRemarks: " + rm : "")));
       await b.commit();
       recs.forEach(x => hPicked.delete(x.id)); renderDels();
     });
@@ -1014,6 +1040,7 @@ function transportModal(x) {
      <label>Notes</label><textarea id="m-nt" rows="2">${esc(t.notes || "")}</textarea>`, "Save", async () => {
       if (locked(x.poId)) throw new Error("This PO is completed. Only IT can edit it.");
       await db.collection("deliveries").doc(x.id).update({ transport: { vehicle: $("m-veh").value.trim(), driver: $("m-drv").value.trim(), notes: $("m-nt").value.trim() } });
+      logAct("Updated transport details", `${x.poNumber} · ${x.item} × ${x.qty}\nVehicle: ${$("m-veh").value.trim() || "-"} · Driver: ${$("m-drv").value.trim() || "-"}${$("m-nt").value.trim() ? "\nNotes: " + $("m-nt").value.trim() : ""}`);
     });
 }
 $("h-apply").onclick = () => {
@@ -1048,6 +1075,7 @@ $("d-save").onclick = () => {
         poId: l.p.id, poNumber: l.p.poNumber, item: l.item, orderedQty: l.ordered, qty: l.q, fulfilledQty: done[i], deliveryDate: dt, status: st,
         remarks: rm, createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp()
       }));
+      b.set(logRef(), logData("Created delivery", sel.map((l, i) => `${l.p.poNumber} · ${l.item} × ${l.q} · ${st} (delivered ${done[i]}) · ${dt}`).join("\n") + (rm ? "\nRemarks: " + rm : "")));
       await b.commit();
       picked.clear(); renderItems(); showSub("cur");
     });
@@ -1087,6 +1115,7 @@ $("n-save").onclick = async () => {
     $("c-yes").disabled = true;
     try {
       await db.collection("pos").add(data);
+      logAct("Created PO", `${data.poNumber}${data.customer ? " · " + data.customer : ""} · ${data.type}\nItems: ${items.map(x => x.item + " × " + x.qty).join(", ")}`);
       saveNewItemNames(items.map(x => x.item));
       c.close();
       ["n-po", "n-cu", "n-dr", "n-dd"].forEach(k => $(k).value = "");
@@ -1127,6 +1156,7 @@ async function saveNewItemNames(names) {
   try {
     const b = db.batch();
     fresh.forEach(name => b.set(db.collection("items").doc(), { name, createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp() }));
+    b.set(logRef(), logData("Added to Item List (from PO)", fresh.join(", ")));
     await b.commit();
   } catch (e) { console.warn("Could not add items to the Item List:", e.message); }
 }
@@ -1137,6 +1167,7 @@ async function addItemName() {
   $("i-add").disabled = true;
   try {
     await db.collection("items").add({ name, createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    logAct("Added to Item List", name);
     $("i-nm").value = ""; $("i-nm").focus();
   } catch (e) { er.textContent = e.message; }
   $("i-add").disabled = false;
@@ -1157,7 +1188,7 @@ function editItemName(id) {
     if (!name) { er.textContent = "Enter the item name."; return; }
     if (itemsList.some(r => r.id !== id && itemNm(r).toLowerCase() === name.toLowerCase())) { er.textContent = `"${name}" is already in the list.`; return; }
     $("ie-yes").disabled = true;
-    try { await db.collection("items").doc(id).update({ name }); c.close(); }
+    try { await db.collection("items").doc(id).update({ name }); logAct("Renamed item in Item List", `${itemNm(x)} → ${name}`); c.close(); }
     catch (e) { er.textContent = e.message; $("ie-yes").disabled = false; }
   };
   c.showModal();
@@ -1172,11 +1203,33 @@ function delItemName(id) {
   $("id-no").onclick = () => c.close();
   $("id-yes").onclick = async () => {
     $("id-yes").disabled = true;
-    try { await db.collection("items").doc(id).delete(); c.close(); }
+    try { await db.collection("items").doc(id).delete(); logAct("Deleted item from Item List", itemNm(x)); c.close(); }
     catch (e) { $("idel-err").textContent = e.message; $("id-yes").disabled = false; }
   };
   c.showModal();
 }
+
+// ---------- IT: Activity Log viewer ----------
+let unsubLogs = null, logsList = [], logLimit = 500;
+$("l-dept").innerHTML = `<option value="">All departments</option>` + DEPTS.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+function startLogs() {
+  if (unsubLogs) unsubLogs();
+  unsubLogs = db.collection("logs").orderBy("at", "desc").limit(logLimit).onSnapshot(s => {
+    logsList = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderLogs();
+  }, e => $("llist").innerHTML = `<tr><td colspan="5" class="err" style="cursor:default">Cannot load the log: ${esc(e.message)}</td></tr>`);
+}
+const logTime = x => x.at && x.at.toDate ? x.at.toDate().toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "just now";
+function renderLogs() {
+  const d = $("l-dept").value, t = $("l-search").value.trim().toLowerCase();
+  const rows = logsList.filter(x => (!d || x.dept === d) && (!t || [x.name, x.dept, x.action, x.details].join(" ").toLowerCase().includes(t)));
+  $("l-count").textContent = `${rows.length} record${rows.length === 1 ? "" : "s"} shown`;
+  $("l-more").classList.toggle("hide", logsList.length < logLimit);
+  $("llist").innerHTML = rows.length ? rows.map(x => `<tr style="cursor:default"><td style="white-space:nowrap">${esc(logTime(x))}</td><td>${esc(x.dept)}</td><td>${esc(x.name)}</td><td><b>${esc(x.action)}</b></td><td style="white-space:pre-wrap;word-break:break-word">${esc(x.details)}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="mu" style="cursor:default">No records${d || t ? " match this filter" : " yet"}.</td></tr>`;
+}
+$("l-dept").onchange = $("l-search").oninput = renderLogs;
+$("l-more").onclick = () => { logLimit += 500; startLogs(); };
 
 // ---------- IT: user management ----------
 $("u-dp").innerHTML = DEPTS.map(d => `<option>${d}</option>`).join("");
@@ -1193,6 +1246,7 @@ $("u-save").onclick = async () => {
     await sec.auth().signOut();
     await db.collection("users").doc(cred.user.uid).set({ name, username, email, dept: $("u-dp").value, active: true, createdBy: me.uid });
     await db.collection("credentials").doc(cred.user.uid).set({ password: pw });
+    logAct("Created account", `${name} (${username}) · ${$("u-dp").value}`);
     ["u-nm", "u-em", "u-pw"].forEach(k => $(k).value = "");
   } catch (e) { er.textContent = e.message; }
 };
@@ -1215,7 +1269,7 @@ function renderUsers() {
   }).join("") : `<tr><td colspan="6" class="mu">No accounts.</td></tr>`;
   const L = $("ulist");
   L.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { shownPw.has(b.dataset.p) ? shownPw.delete(b.dataset.p) : shownPw.add(b.dataset.p); renderUsers(); });
-  L.querySelectorAll("[data-t]").forEach(b => b.onclick = () => db.collection("users").doc(b.dataset.t).update({ active: b.dataset.a !== "true" }));
+  L.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { const u = usersList.find(x => x.id === b.dataset.t), on = b.dataset.a !== "true"; db.collection("users").doc(b.dataset.t).update({ active: on }).then(() => logAct(on ? "Enabled account" : "Disabled account", `${u?.name || ""} (${u?.username || u?.email || ""}) · ${u?.dept || ""}`)); });
   L.querySelectorAll("[data-e]").forEach(b => b.onclick = () => editUser(b.dataset.e));
   L.querySelectorAll("[data-d]").forEach(b => b.onclick = () => delUser(b.dataset.d));
 }
@@ -1244,6 +1298,11 @@ function editUser(id) {
         await db.collection("credentials").doc(id).set({ password: pw || cur });
       }
       await db.collection("users").doc(id).update(self ? { name } : { name, dept: $("e-dp").value });
+      const ch = [];
+      if (name !== u.name) ch.push(`Name: ${u.name} → ${name}`);
+      if (!self && $("e-dp").value !== u.dept) ch.push(`Department: ${u.dept} → ${$("e-dp").value}`);
+      if (pw) ch.push("Password changed");
+      logAct("Edited account", `${u.name} (${u.username || u.email})${ch.length ? "\n" + ch.join("\n") : ""}`);
       c.close();
     } catch (e) { er.textContent = ["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found", "auth/invalid-login-credentials"].includes(e.code) ? "The current password is incorrect." : e.message; $("e-yes").disabled = false; }
   };
@@ -1266,6 +1325,7 @@ function delUser(id) {
       } else manual = true;
       await db.collection("users").doc(id).delete();
       await db.collection("credentials").doc(id).delete().catch(() => {});
+      logAct("Deleted account", `${u.name || ""} (${u.username || u.email || ""}) · ${u.dept || ""}`);
       c.close();
       if (manual) alert("The profile was deleted and the user can no longer use the system. Also remove their sign-in in Firebase console → Authentication → Users.");
     } catch (e) { $("xerr").textContent = e.message; $("x-yes").disabled = false; }
