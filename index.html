@@ -364,7 +364,6 @@ service cloud.firestore {
         <div class="mu" id="cal-sum" style="margin-top:8px"></div>
       </div>
       <div class="card" style="padding:8px"><div id="cal-grid" class="cal"></div></div>
-      <div class="card" id="cal-day"></div>
     </div>
     <div id="v-sugg" class="hide">
       <div class="card" id="sg-form">
@@ -444,6 +443,7 @@ service cloud.firestore {
 </div>
 
 <div id="toasts" role="status" aria-live="polite"></div>
+<dialog id="cald" aria-label="Deliveries on this day"></dialog>
 <dialog id="dlg"></dialog>
 <dialog id="cfm"></dialog>
 
@@ -1413,7 +1413,7 @@ const calLab = e => e.cust || "PO " + e.po;
 const calTip = e => `${e.cust || "No customer name"} · PO ${e.po} · ${e.item} × ${e.qty} · ${e.status}`;
 function calEvents() {
   const q = $("cal-q").value.trim().toLowerCase(), st = $("cal-st").value, ev = [];
-  dels.forEach(x => { if (x.deliveryDate) ev.push({ date: x.deliveryDate, cust: custOf(x), po: x.poNumber, poId: x.poId, item: x.item, qty: x.qty, status: x.status, kind: "del" }); });
+  dels.forEach(x => { if (x.deliveryDate) ev.push({ date: x.deliveryDate, cust: custOf(x), po: x.poNumber, poId: x.poId, item: x.item, qty: x.qty, status: x.status, kind: "del", done: ful(x), rm: x.remarks || "" }); });
   if ($("cal-po").checked && !st) pos.filter(p => !isDone(p) && p.deliveryDate).forEach(p => ev.push({ date: p.deliveryDate, cust: p.customer || "", po: p.poNumber, poId: p.id, item: (p.items || []).map(i => i.item).join(", "), qty: (p.items || []).reduce((a, i) => a + (Number(i.qty) || 0), 0), status: "PO due", kind: "due" }));
   return ev.filter(e => (!st || e.status === st) && (!q || [e.cust, e.po, e.item, e.status].join(" ").toLowerCase().includes(q)));
 }
@@ -1434,12 +1434,25 @@ function renderCal(focusSel) {
   }
   $("cal-grid").innerHTML = h;
   if (focusSel) { const b = $("cal-grid").querySelector(`[data-d="${calSel}"]`); if (b) b.focus(); }
-  const dl = by.get(calSel) || [], dd = new Date(calSel + "T00:00:00");
-  $("cal-day").innerHTML = `<b>${esc(dd.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</b> <span class="mu">${dl.length} scheduled</span>`
-    + (dl.length ? dl.map(e => `<div class="calrow" data-po="${esc(e.poId)}" tabindex="0" role="button" aria-label="Open PO ${esc(e.po)}"><div><b>${esc(e.cust || "No customer name")}</b><div class="mu">PO ${esc(e.po)} · ${esc(e.item)} × ${esc(e.qty)}</div></div><span class="badge${e.kind === "due" ? "" : ""}" style="background:${BADGE[e.status] || "var(--mu)"}">${esc(e.status)}</span></div>`).join("") : `<p class="mu" style="margin:8px 0 0">Nothing scheduled on this day.</p>`);
-  $("cal-day").querySelectorAll("[data-po]").forEach(r => { r.onclick = () => openPO(r.dataset.po); r.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPO(r.dataset.po); } }; });
+  calBy = by;
+  if ($("cald").open) fillDay();
 }
-$("cal-grid").onclick = e => { const b = e.target.closest("[data-d]"); if (b) { calSel = b.dataset.d; renderCal(true); } };
+let calBy = new Map();
+function fillDay() {
+  const dl = calBy.get(calSel) || [], dd = new Date(calSel + "T00:00:00"), c = $("cald");
+  c.innerHTML = `<div class="row" style="margin-bottom:6px"><div><b style="font-size:17px">${esc(dd.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</b><div class="mu">${dl.length} scheduled</div></div><button class="g" id="cald-x" type="button" aria-label="Close">✕ Close</button></div>`
+    + (dl.length ? dl.map(e => `<div class="calrow" data-po="${esc(e.poId)}" tabindex="0" role="button" aria-label="Open PO ${esc(e.po)}"><div><b>${esc(e.cust || "No customer name")}</b><div class="mu">PO ${esc(e.po)} · ${esc(e.item)} × ${esc(e.qty)}</div>${e.kind === "del" ? `<div class="mu">Delivered ${esc(num(e.done))} of ${esc(num(e.qty))}${e.rm ? " · " + esc(e.rm) : ""}</div>` : ""}</div><span class="badge" style="background:${BADGE[e.status] || "var(--mu)"}">${esc(e.status)}</span></div>`).join("") : `<p class="mu" style="margin:12px 0">Nothing scheduled on this day.</p>`)
+    + (dl.length ? `<p class="mu" style="margin:8px 0 0">Click a row to open the purchase order.</p>` : "");
+  $("cald-x").onclick = () => c.close();
+  c.querySelectorAll("[data-po]").forEach(r => {
+    const go = () => { c.close(); openPO(r.dataset.po); };
+    r.onclick = go; r.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
+  });
+}
+function openDay() { fillDay(); if (!$("cald").open) $("cald").showModal(); }
+$("cald").addEventListener("close", () => { const b = $("cal-grid").querySelector(`[data-d="${calSel}"]`); if (b && tab === "cal") b.focus(); });
+$("cald").addEventListener("click", e => { if (e.target === $("cald")) $("cald").close(); });
+$("cal-grid").onclick = e => { const b = e.target.closest("[data-d]"); if (b) { calSel = b.dataset.d; renderCal(); openDay(); } };
 const calGo = n => { calM += n; if (calM < 0) { calM = 11; calY--; } if (calM > 11) { calM = 0; calY++; } renderCal(); };
 $("cal-prev").onclick = () => calGo(-1);
 $("cal-next").onclick = () => calGo(1);
