@@ -130,7 +130,11 @@ button:focus-visible,a:focus-visible,summary:focus-visible,[tabindex]:focus-visi
 @keyframes tin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--bd);border-top-color:var(--pr);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:8px}
 @keyframes sp{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.spin,.toast{animation:none}#side{transition:none}}
+.sk{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--hv) 25%,var(--bd) 50%,var(--hv) 75%);background-size:200% 100%;animation:skl 1.3s ease-in-out infinite}
+.sk.s{width:45%}.sk.m{width:70%}.sk.l{width:92%}.sk.h{height:16px;width:38%;margin-bottom:12px}
+.skc{pointer-events:none}
+@keyframes skl{from{background-position:200% 0}to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.spin,.toast,.sk{animation:none}#side{transition:none}}
 /* calendar */
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;background:var(--bd);border:1px solid var(--bd);border-radius:8px;overflow:hidden}
 .cal .dow{background:var(--th);color:var(--prt);font-size:12px;font-weight:700;text-transform:uppercase;text-align:center;padding:6px 2px}
@@ -476,7 +480,9 @@ let dark = false; try { dark = localStorage.getItem("theme") === "dark"; } catch
 applyTheme(dark);
 $("dark").onclick = () => { dark = !dark; applyTheme(dark); try { localStorage.setItem("theme", dark ? "dark" : "light"); } catch (e) {} };
 function toast(msg, bad) { const t = document.createElement("div"); t.className = "toast" + (bad ? " err" : ""); t.textContent = (bad ? "⚠ " : "✔ ") + msg; $("toasts").appendChild(t); setTimeout(() => t.remove(), 3500); }
-const loadRow = n => `<tr><td colspan="${n}" class="mu" style="cursor:default"><span class="spin"></span>Loading…</td></tr>`;
+const SKW = ["m", "l", "s", "m", "l", "s"];
+const loadRow = n => Array.from({ length: 5 }, (_, r) => `<tr class="skc" aria-hidden="true">${Array.from({ length: n }, (_, c) => `<td style="cursor:default"><span class="sk ${SKW[(r + c) % SKW.length]}"></span></td>`).join("")}</tr>`).join("");
+const loadCards = () => Array.from({ length: 3 }, () => `<div class="card skc" aria-hidden="true"><span class="sk h"></span><span class="sk l" style="margin-bottom:8px"></span><span class="sk m"></span></div>`).join("");
 const todayStr = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 document.querySelectorAll("input[placeholder]:not([aria-label])").forEach(i => i.setAttribute("aria-label", i.placeholder));
 let me = null, pos = [], unsubPO = null, unsubUsers = null, tab = "po", justLoggedIn = false;
@@ -561,7 +567,7 @@ const sum = p => { const it = p.items || []; return it.length + (it.length === 1
 const overall = p => { const q = req(p); if (!q.length) return "No approval needed"; return q.every(d => apv(p, d)) ? "Approved" : "Pending"; };
 const cls = o => o === "No approval needed" ? "Approved" : o;
 function startPO() {
-  $("polist").innerHTML = `<div class="card mu"><span class="spin"></span>Loading purchase orders…</div>`;
+  $("polist").innerHTML = loadCards();
   unsubPO = db.collection("pos").orderBy("createdAt", "desc").onSnapshot(s => {
     pos = s.docs.map(d => ({ id: d.id, ...d.data() })); posReady = true; refresh();
   }, e => $("polist").innerHTML = `<p class="err">${esc(e.message)}</p>`);
