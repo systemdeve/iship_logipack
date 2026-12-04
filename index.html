@@ -790,6 +790,7 @@ async function saveSalesEdit(id) {
   });
   b.update(db.collection("changeRequests").doc(p.editGrant.requestId), { status: "Saved", savedAt: stamp(), changes });
   await b.commit();
+  saveNewItemNames(next.map(x => x.item));
 }
 
 // ---------- Logistics: deliveries ----------
@@ -1086,6 +1087,7 @@ $("n-save").onclick = async () => {
     $("c-yes").disabled = true;
     try {
       await db.collection("pos").add(data);
+      saveNewItemNames(items.map(x => x.item));
       c.close();
       ["n-po", "n-cu", "n-dr", "n-dd"].forEach(k => $(k).value = "");
       $("n-items").innerHTML = ""; itemRow();
@@ -1116,6 +1118,18 @@ function renderItemList() {
   $("ilist").querySelectorAll("[data-d]").forEach(b => b.onclick = () => delItemName(b.dataset.d));
 }
 $("i-search").oninput = renderItemList;
+// Item names typed on a PO that are not in the list yet are added to it automatically (never blocks saving the PO)
+async function saveNewItemNames(names) {
+  if (!me || me.dept !== "Sales and Marketing") return;
+  const seen = new Set(itemsList.map(x => itemNm(x).toLowerCase())), fresh = [];
+  names.forEach(n => { n = String(n || "").trim().replace(/\s+/g, " "); if (n && !seen.has(n.toLowerCase())) { seen.add(n.toLowerCase()); fresh.push(n); } });
+  if (!fresh.length) return;
+  try {
+    const b = db.batch();
+    fresh.forEach(name => b.set(db.collection("items").doc(), { name, createdBy: me.uid, createdByName: me.name, createdAt: firebase.firestore.FieldValue.serverTimestamp() }));
+    await b.commit();
+  } catch (e) { console.warn("Could not add items to the Item List:", e.message); }
+}
 async function addItemName() {
   const er = $("ierr"), name = $("i-nm").value.trim().replace(/\s+/g, " "); er.textContent = "";
   if (!name) { er.textContent = "Enter the item name."; return; }
