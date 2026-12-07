@@ -131,6 +131,21 @@ dialog{max-height:90vh;overflow:auto}
 
 /* ---- design upgrade ---- */
 .chip{font-weight:600}
+.acbox{position:fixed;z-index:9999;background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:8px;box-shadow:0 8px 24px #0003;overflow-y:auto;overscroll-behavior:contain}
+.acbox div{padding:8px 10px;cursor:pointer;font-size:14px;border-bottom:1px solid var(--bd)}.acbox div:last-child{border-bottom:0}
+.acbox div.on,.acbox div:hover{background:var(--hv)}.acbox div.none{color:var(--mu);cursor:default}
+.acbox mark{background:#ffd54f55;color:inherit;border-radius:2px;font-weight:700}
+.trk{display:flex;align-items:flex-start;margin:6px 0 16px}
+.trk .st{flex:1;text-align:center;position:relative;font-size:11px;line-height:1.25;color:var(--mu)}
+.trk .st::before{content:"";position:absolute;top:11px;left:-50%;width:100%;height:3px;background:var(--bd)}
+.trk .st:first-child::before{display:none}
+.trk .st.done+.st::before{background:var(--ok)}
+.trk .dot{position:relative;z-index:1;width:24px;height:24px;border-radius:50%;margin:0 auto 4px;display:grid;place-items:center;background:var(--card);border:2px solid var(--bd);font-size:12px;font-weight:700;box-sizing:border-box}
+.trk .done .dot{background:var(--ok);border-color:var(--ok);color:#fff}
+.trk .cur .dot{border-color:var(--wa);color:var(--wa);box-shadow:0 0 0 3px #b26a0026}
+.trk .done,.trk .cur{color:var(--tx)}.trk .cur{font-weight:700}
+.mt{display:flex;gap:2px;margin-top:6px;min-width:84px}.mt i{flex:1;height:5px;border-radius:3px;background:var(--bd)}
+.mt i.done{background:var(--ok)}.mt i.cur{background:var(--wa)}.mtl{font-size:11px;color:var(--mu);margin-top:2px;white-space:nowrap}
 .chip.Approved{background:#2f8f2f1f}.chip.Rejected{background:#c628281f}.chip.Changes{background:#b26a001f}
 .chip.Pending{color:var(--wa);background:#b26a001f}.chip.Saved{background:#1565c01f}
 .skip{position:absolute;left:-999px;top:0;background:var(--pr);color:#fff;padding:8px 14px;z-index:200;border-radius:0 0 8px 0}
@@ -724,6 +739,22 @@ function syncCompleted() {
     db.collection("pos").doc(p.id).update({ completed: d }).catch(e => console.warn("Could not mark PO " + p.poNumber, e));
   });
 }
+// ---------- PO progress: Received → Design → Production → To Ship → Delivered ----------
+function poSteps(p) {
+  const q = req(p), done = isDone(p), shipped = dels.some(x => x.poId === p.id && ["To Ship", "Partial Delivery", "Delivered"].includes(x.status));
+  const st = [["Received", true]];
+  if (q.includes("Design")) st.push(["Design", apv(p, "Design")]);
+  if (q.includes("Production")) st.push(["Production", apv(p, "Production")]);
+  st.push(["To Ship", done || shipped], ["Delivered", done]);
+  const cur = st.findIndex(x => !x[1]);
+  return st.map(([label, ok], i) => ({ label, c: ok ? "done" : i === cur ? "cur" : "" }));
+}
+const trackFull = p => `<div class="trk" role="list" aria-label="PO progress">${poSteps(p).map((x, i) => `<div class="st ${x.c}" role="listitem"${x.c === "cur" ? ' aria-current="step"' : ""}><span class="dot">${x.c === "done" ? "✓" : i + 1}</span>${x.label}</div>`).join("")}</div>`;
+const NOW = { Design: "In Design", Production: "In Production", "To Ship": "Ready to ship", Delivered: "Awaiting delivery" };
+function trackMini(p) {
+  const s = poSteps(p), c = s.find(x => x.c === "cur");
+  return `<div class="mt" title="${esc(s.map(x => x.label + (x.c === "done" ? " ✓" : "")).join(" → "))}" aria-hidden="true">${s.map(x => `<i class="${x.c}"></i>`).join("")}</div>${c ? `<div class="mtl">${esc(NOW[c.label] || c.label)}</div>` : ""}`;
+}
 function showPoSub(k) {
   poSub = k;
   document.querySelectorAll("[data-posub]").forEach(b => b.classList.toggle("on", b.dataset.posub === k));
@@ -783,7 +814,7 @@ function renderPO() {
       <td>${many ? `<button type="button" class="xp" data-x="${p.id}" aria-expanded="${!!open}">${open ? "▾" : "▸"} ${it.length} items</button>` : esc(it[0]?.item || "-")}</td>
       <td>${esc(it.reduce((a, x) => a + (Number(x.qty) || 0), 0))}</td>
       <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td>
-      <td>${chip(completed ? "Delivered" : o, completed ? "Approved" : cls(o))}</td><td>${completed ? esc(doneDate(p)) : q.length ? n + "/" + q.length : "-"}</td>
+      <td>${chip(completed ? "Delivered" : o, completed ? "Approved" : cls(o))}${completed ? "" : trackMini(p)}</td><td>${completed ? esc(doneDate(p)) : q.length ? n + "/" + q.length : "-"}</td>
       <td>${same ? remarkText(remarks[0]) : `<span class="mu">See items</span>`}</td></tr>`;
     if (!open) return main;
     return main + it.map((x, i) => {
@@ -837,6 +868,7 @@ function openPO(id, keep) {
   if (!done && me.dept === "Sales and Marketing") form = salesForm(p);
   d.innerHTML = `<div class="row"><b>${esc(p.poNumber)}${p.customer ? " · " + esc(p.customer) : ""} <span class="chip Pending">${esc(p.type || "Creform")}</span></b><button class="g" id="cl">Close</button></div>
     <p class="mu">Received ${esc(p.dateReceived || "-")} · Delivery ${esc(p.deliveryDate)} · Created by ${esc(p.createdByName)}</p>
+    ${trackFull(p)}
     <table style="width:100%;border-collapse:collapse;margin-bottom:12px"><tr class="mu"><td style="padding:4px 0">Item</td><td style="text-align:right">Quantity</td></tr>${(p.items || []).map((x, i) => `<tr style="border-top:1px solid var(--bd)"><td style="padding:6px 0">${esc(x.item)}${Object.keys(STAGE).filter(k => reached(p, i, k)).map(k => { const st = itemState(p, i, k); return `<div class="mu">${STAGE[k].dept}: ${st.approved ? "Approved" : "Pending"}${st.remarks ? " · " + esc(st.remarks) : ""}</div>`; }).join("")}</td><td style="text-align:right">${esc(x.qty)}</td></tr>`).join("")}</table>
     <b>Approvals</b>
     ${q.length ? q.map(x => { const rv = p.reviews?.[x], ok = rv?.status === "Approved"; return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--bd)">
@@ -856,7 +888,7 @@ function openPO(id, keep) {
 function editPO(id) {
   const p = pos.find(x => x.id === id); if (!p || me.dept !== "IT") return;
   const recs = dels.filter(x => x.poId === id), items = p.items || [];
-  const itemFields = (x, i) => `<div class="grid" data-item="${i}"><div><label>Item</label><input class="e-in" list="item-names" autocomplete="off" value="${esc(x.item)}"></div><div><label>Ordered quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
+  const itemFields = (x, i) => `<div class="grid" data-item="${i}"><div><label>Item</label><input class="e-in" data-ac="items" autocomplete="off" value="${esc(x.item)}"></div><div><label>Ordered quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
   askModal("Edit completed PO", [],
     `<div class="grid"><div><label>PO number</label><input id="e-po" value="${esc(p.poNumber)}"></div>
       <div><label>Customer</label><input id="e-cus" value="${esc(p.customer || "")}"></div>
@@ -980,7 +1012,7 @@ function askEdit(id) {
 function salesEdit(id) {
   const p = pos.find(x => x.id === id); if (!p || p.editGrant?.uid !== me.uid) return;
   const items = p.items || [];
-  const itemFields = x => `<div class="grid"><div><label>Item</label><input class="e-in" list="item-names" autocomplete="off" value="${esc(x.item)}"></div><div><label>Quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
+  const itemFields = x => `<div class="grid"><div><label>Item</label><input class="e-in" data-ac="items" autocomplete="off" value="${esc(x.item)}"></div><div><label>Quantity</label><input class="e-iq" type="number" min="1" value="${esc(x.qty)}"></div></div>`;
   askModal("Edit " + p.poNumber, [],
     `<p class="mu">You can save once. After saving, another change needs a new request. Changed or new items go back to Design for approval.</p>
      <div class="grid"><div><label>PO type</label><select id="e-ty">${Object.keys(FLOW).map(t => `<option${t === (p.type || "Creform") ? " selected" : ""}>${t}</option>`).join("")}</select></div>
@@ -1388,7 +1420,7 @@ $("d-save").onclick = () => {
 function itemRow(i = "", q = "") {
   const d = document.createElement("div");
   d.className = "grid"; d.style.gridTemplateColumns = "2fr 1fr auto"; d.style.alignItems = "end";
-  d.innerHTML = `<div><label>Item</label><input class="it-n" list="item-names" autocomplete="off" value="${esc(i)}"></div>
+  d.innerHTML = `<div><label>Item</label><input class="it-n" data-ac="items" autocomplete="off" value="${esc(i)}"></div>
     <div><label>Quantity</label><input class="it-q" type="number" min="1" value="${esc(q)}"></div>
     <button class="g" type="button" style="margin-bottom:10px">Remove</button>`;
   d.querySelector("button").onclick = () => { if ($("n-items").children.length > 1) d.remove(); };
@@ -1432,6 +1464,53 @@ $("n-save").onclick = async () => {
 // ---------- Sales: Item List (names that can be picked when creating a PO) ----------
 let unsubItems = null, itemsList = [];
 const itemNm = x => String(x.name || "");
+// Item suggestions: a dropdown listing every item that contains the typed text (all words must match, any order)
+(() => {
+  let box = null, inp = null, act = -1, shown = [], picking = false;
+  const close = () => { if (box) box.remove(); box = null; inp = null; act = -1; shown = []; };
+  const place = () => {
+    if (!box || !inp) return;
+    const r = inp.getBoundingClientRect(), below = innerHeight - r.bottom - 8, above = r.top - 8, up = below < 140 && above > below;
+    box.style.left = r.left + "px"; box.style.width = r.width + "px"; box.style.maxHeight = Math.max(100, Math.min(260, up ? above : below)) + "px";
+    if (up) { box.style.top = ""; box.style.bottom = (innerHeight - r.top + 2) + "px"; } else { box.style.bottom = ""; box.style.top = (r.bottom + 2) + "px"; }
+  };
+  const mark = (name, toks) => {
+    const low = name.toLowerCase(), on = new Array(name.length).fill(false);
+    toks.forEach(t => { let i = low.indexOf(t); while (i >= 0) { for (let k = i; k < i + t.length; k++) on[k] = true; i = low.indexOf(t, i + t.length); } });
+    let out = "", open = false;
+    [...name].forEach((ch, i) => { if (on[i] && !open) { out += "<mark>"; open = true; } if (!on[i] && open) { out += "</mark>"; open = false; } out += esc(ch); });
+    return out + (open ? "</mark>" : "");
+  };
+  const render = () => {
+    if (!inp) return;
+    const q = inp.value.trim().toLowerCase(), toks = q.split(/\s+/).filter(Boolean);
+    shown = itemsList.map(itemNm).filter(Boolean).filter(nm => toks.every(t => nm.toLowerCase().includes(t)))
+      .sort((a, b) => (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) || a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
+    if (!box) { box = document.createElement("div"); box.className = "acbox"; box.setAttribute("role", "listbox"); (inp.closest("dialog") || document.body).appendChild(box); box.onmousedown = e => e.preventDefault(); }
+    act = -1;
+    box.innerHTML = shown.length ? shown.map((nm, i) => `<div role="option" data-i="${i}">${mark(nm, toks)}</div>`).join("") : `<div class="none">No matching items</div>`;
+    box.querySelectorAll("[data-i]").forEach(d => d.onclick = () => pick(+d.dataset.i));
+    place();
+  };
+  const pick = i => {
+    const el = inp, nm = shown[i]; if (!el || nm == null) return;
+    el.value = nm; close(); picking = true;
+    el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); picking = false;
+  };
+  const hl = () => { box.querySelectorAll("[data-i]").forEach((d, i) => d.classList.toggle("on", i === act)); const d = box.querySelector(".on"); if (d) d.scrollIntoView({ block: "nearest" }); };
+  const isAc = t => t && t.matches && t.matches('input[data-ac="items"]');
+  document.addEventListener("focusin", e => { if (isAc(e.target)) { if (inp !== e.target) close(); inp = e.target; render(); } else if (box && !box.contains(e.target)) close(); });
+  document.addEventListener("input", e => { if (picking) return; if (isAc(e.target)) { if (inp !== e.target) { close(); inp = e.target; } render(); } });
+  document.addEventListener("focusout", e => { if (isAc(e.target)) setTimeout(() => { if (inp === e.target && document.activeElement !== e.target) close(); }, 120); });
+  document.addEventListener("keydown", e => {
+    if (!box || !isAc(e.target)) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { if (!shown.length) return; e.preventDefault(); act = (act + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length; hl(); }
+    else if (e.key === "Enter" && act >= 0) { e.preventDefault(); e.stopPropagation(); pick(act); }
+    else if (e.key === "Escape") { e.stopPropagation(); close(); }
+    else if (e.key === "Tab") close();
+  }, true);
+  addEventListener("resize", close); document.addEventListener("scroll", place, true);
+})();
 function startItems() {
   $("ilist").innerHTML = loadRow(5);
   unsubItems = db.collection("items").onSnapshot(s => {
