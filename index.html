@@ -1305,28 +1305,42 @@ $("h-apply").onclick = () => {
   const recs = dels.filter(x => hPicked.has(x.id));
   if (recs.length) statusModal(recs);
 };
-// Mark as Delivered: asks first, then marks every selected delivery as fully delivered (and visible to all accounts)
+// Mark as Delivered: asks first. Each selected delivery gets whatever is still remaining on its PO item (up to its scheduled quantity):
+// the whole quantity becomes Delivered, and if less than that is left the status becomes Partial Delivery.
+function deliverPlan(todo) {
+  const left = new Map();
+  return todo.map(r => {
+    const x = dels.find(d => d.id === r.id); if (!x) throw new Error("A selected delivery no longer exists.");
+    if (locked(x.poId)) throw new Error(`${x.poNumber} · ${x.item}: this PO is completed. Only IT can edit it.`);
+    const k = JSON.stringify([x.poId, x.item]), l = lines().find(y => y.key === k), ordered = l ? l.ordered : Number(x.orderedQty);
+    if (!left.has(k)) left.set(k, Math.max(ordered - doneQty(x.poId, x.item), 0));
+    const avail = left.get(k) + ful(x), qty = Number(x.qty), f = Math.min(qty, avail);
+    left.set(k, avail - f);
+    return { x, f, status: f >= qty ? "Delivered" : f > 0 ? "Partial Delivery" : x.status };
+  });
+}
 $("h-dl").onclick = () => {
   const recs = dels.filter(x => hPicked.has(x.id) && !locked(x.poId));
-  const todo = recs.filter(x => !["Delivered", "Cancelled"].includes(x.status)), skipped = recs.length - todo.length;
+  const todo = recs.filter(x => !["Delivered", "Cancelled"].includes(x.status));
   $("herr").textContent = "";
   if (!todo.length) { $("herr").textContent = "The selected deliveries are already delivered or cancelled."; return; }
   const name = x => `${x.poNumber} · ${x.item} × ${x.qty}`;
-  askModal(`Mark ${todo.length} ${todo.length === 1 ? "delivery" : "deliveries"} as Delivered?`, todo.map(x => `${name(x)} (now ${x.status})`),
-    `<p>Are you sure you want to mark all selected deliveries as Delivered? The full scheduled quantity will count as delivered, and they will show in every account's Deliveries tab.</p>${skipped ? `<p class="mu">${skipped} already delivered or cancelled will be skipped.</p>` : ""}`,
+  let plan; try { plan = deliverPlan(todo); } catch (e) { $("herr").textContent = e.message; return; }
+  const doable = plan.filter(c => c.f > 0), none = plan.length - doable.length, skipped = recs.length - todo.length;
+  if (!doable.length) { $("herr").textContent = "Nothing is left to deliver on the selected items."; return; }
+  const parts = doable.filter(c => c.status === "Partial Delivery");
+  askModal("Mark the selected deliveries as Delivered?",
+    doable.map(c => `${c.status === "Partial Delivery" ? "⚠ " : ""}${name(c.x)} (now ${c.x.status}) → ${c.status}${c.status === "Partial Delivery" ? ` (${c.f} of ${c.x.qty}, all that remains)` : ""}`),
+    `<p>Are you sure you want to mark all selected deliveries as Delivered? They will show in every account's Deliveries tab.</p>${parts.length ? `<div style="border:1px solid var(--wa);background:#b26a001f;border-radius:8px;padding:8px 10px;margin:8px 0"><b>⚠ ${parts.length} of these ${parts.length === 1 ? "is" : "are"} only partially deliverable.</b> Less than the scheduled quantity remains on ${parts.length === 1 ? "its PO" : "their POs"}. Choose what to do with ${parts.length === 1 ? "it" : "them"}:<select id="dl-mode" style="margin-top:6px"><option value="partial">Mark them as Partial Delivery (with the remaining quantity)</option><option value="skip">Skip them. Mark only the fully delivered ones</option></select></div>` : ""}${skipped || none ? `<p class="mu">${skipped ? skipped + " already delivered or cancelled will be skipped. " : ""}${none ? none + " with nothing left to deliver will be skipped." : ""}</p>` : ""}`,
     "Yes, mark as delivered", async () => {
-      const changes = todo.map(r => {
-        const x = dels.find(d => d.id === r.id);
-        if (!x) throw new Error("A selected delivery no longer exists.");
-        if (locked(x.poId)) throw new Error(`${name(x)}: this PO is completed. Only IT can edit it.`);
-        return { x, f: Number(x.qty) };
-      });
-      const bad = overLimit(changes); if (bad) throw new Error(bad);
+      const skipPart = $("dl-mode")?.value === "skip";
+      const changes = deliverPlan(todo).filter(c => c.f > 0 && (!skipPart || c.status === "Delivered"));
+      if (!changes.length) throw new Error(skipPart ? "None of the selected deliveries can be fully delivered. Choose Partial Delivery instead." : "Nothing is left to deliver on the selected items.");
       const b = db.batch();
-      changes.forEach(({ x, f }) => b.update(db.collection("deliveries").doc(x.id), { status: "Delivered", fulfilledQty: f, ...(x.sent ? {} : { sent: true, sentAt: stamp(), sentBy: me.uid, sentByName: me.name }) }));
-      b.set(logRef(), logData("Marked deliveries as delivered", changes.map(({ x }) => `${name(x)}: ${x.status || "-"} → Delivered`).join("\n")));
+      changes.forEach(({ x, f, status }) => b.update(db.collection("deliveries").doc(x.id), { status, fulfilledQty: f, ...(x.sent ? {} : { sent: true, sentAt: stamp(), sentBy: me.uid, sentByName: me.name }) }));
+      b.set(logRef(), logData("Marked deliveries as delivered", changes.map(({ x, f, status }) => `${name(x)}: ${x.status || "-"} → ${status} (delivered ${f})`).join("\n")));
       await b.commit();
-      todo.forEach(x => hPicked.delete(x.id)); renderDels();
+      changes.forEach(({ x }) => hPicked.delete(x.id)); renderDels();
     });
 };
 // Send Delivery: marks the selected deliveries as sent. Every other account sees only these, in its own read-only Deliveries tab.
