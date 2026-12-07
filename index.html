@@ -702,6 +702,14 @@ function fullyDelivered(p) {
 const isDone = p => !!p && (delsReady ? fullyDelivered(p) : p.completed === true);
 const locked = poId => me.dept !== "IT" && isDone(pos.find(p => p.id === poId));
 const doneDate = p => dels.filter(x => x.poId === p.id && ful(x) > 0).map(x => x.deliveryDate).sort().pop() || "-";
+// Items on a PO whose full ordered quantity has been delivered, even if the rest of the PO is still open
+function itemDone(p) {
+  if (!delsReady || !p) return [];
+  const need = new Map();
+  (p.items || []).forEach(x => need.set(x.item, (need.get(x.item) || 0) + (Number(x.qty) || 0)));
+  return [...need].filter(([item, qty]) => qty > 0 && doneQty(p.id, item) >= qty).map(([item, qty]) => ({ item, qty }));
+}
+const itemDate = (p, item) => dels.filter(d => d.poId === p.id && d.item === item && ful(d) > 0).map(d => d.deliveryDate).sort().pop() || "-";
 function refresh() {
   renderPO(); renderDraw();
   if ($("dlg").open && $("dlg").dataset.id) openPO($("dlg").dataset.id, true);
@@ -720,7 +728,7 @@ function showPoSub(k) {
   poSub = k;
   document.querySelectorAll("[data-posub]").forEach(b => b.classList.toggle("on", b.dataset.posub === k));
   $("flt").classList.toggle("hide", k === "done");
-  $("po-head").textContent = k === "done" ? "Completed Purchase Orders" : "Purchase Orders";
+  $("po-head").textContent = k === "done" ? "Completed POs and Delivered Items" : "Purchase Orders";
 }
 document.querySelectorAll("[data-posub]").forEach(b => b.onclick = () => { showPoSub(b.dataset.posub); renderPO(); });
 $("flt").onchange = () => renderPO();
@@ -738,7 +746,7 @@ function renderDash() {
   const el = $("dash"); if (!el || !me || !posReady) return;
   const card = (k, n, label, cls) => `<button type="button" class="stat ${cls}${dashF === k ? " on" : ""}" data-dk="${k}" aria-pressed="${dashF === k}"><b>${n}</b><span>${label}</span></button>`;
   let h = Object.entries(DASH).map(([k, d]) => card(k, pos.filter(d.pred).length, d.label, d.cls)).join("");
-  h += card("done", pos.filter(isDone).length, "Completed", "ok");
+  h += card("done", pos.reduce((a, p) => a + (isDone(p) ? 1 : itemDone(p).length), 0), "Completed", "ok");
   if (me.dept === "IT") {
     const start = new Date(); start.setHours(0, 0, 0, 0);
     const n = logsList.filter(x => x.at && x.at.toDate && x.at.toDate() >= start).length;
@@ -761,8 +769,8 @@ function renderDash() {
 function renderPO() {
   const completed = poSub === "done", f = completed ? "All" : $("flt").value;
   const t = $("po-search").value.trim().toLowerCase();
-  const text = p => { return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), completed ? "Delivered " + doneDate(p) : "", (p.items || []).map((x, i) => itemRemark(p, i)).join(" ")].join(" ").toLowerCase(); };
-  const list = pos.filter(p => isDone(p) === completed && (f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f) && (!dashF || completed || DASH[dashF].pred(p)) && (!t || text(p).includes(t)));
+  const text = p => { return [p.poNumber, p.type || "Creform", p.customer, (p.items || []).map(x => x.item + " " + x.qty).join(" "), p.dateReceived, p.deliveryDate, overall(p), completed ? "Delivered " + doneDate(p) + " " + itemDone(p).map(x => x.item).join(" ") : "", (p.items || []).map((x, i) => itemRemark(p, i)).join(" ")].join(" ").toLowerCase(); };
+  const list = pos.filter(p => (completed ? isDone(p) || itemDone(p).length > 0 : !isDone(p)) && (f === "All" ? true : f === "Needs my review" ? canAct(p, me.dept) : overall(p) === f) && (!dashF || completed || DASH[dashF].pred(p)) && (!t || text(p).includes(t)));
   const chip = (label, c) => `<span class="chip ${c}">${label}</span>`;
   const row = p => {
     const o = overall(p), q = req(p), it = p.items || [], n = q.filter(d => apv(p, d)).length, many = it.length > 1;
@@ -787,9 +795,13 @@ function renderPO() {
         <td>${state}</td><td>${completed ? esc(date) : q.length ? ok + "/" + q.length : "-"}</td><td>${remarkText(remarks[i])}</td></tr>`;
     }).join("");
   };
+  // Completed tab: items that are fully delivered on a PO that still has other items open
+  const partRows = p => itemDone(p).map(d => { const i = (p.items || []).findIndex(x => x.item === d.item);
+    return `<tr data-id="${p.id}"><td><b>${esc(p.poNumber)}</b></td><td>${esc(p.type || "Creform")}</td><td>${esc(p.customer || "-")}</td><td>${esc(d.item)}</td><td>${esc(d.qty)}</td>
+      <td>${esc(p.dateReceived || "-")}</td><td>${esc(p.deliveryDate)}</td><td>${chip("Item delivered", "Approved")}</td><td>${esc(itemDate(p, d.item))}</td><td>${remarkText(i >= 0 ? itemRemark(p, i) : "")}</td></tr>`; }).join("");
   $("polist").innerHTML = `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr>
     <th>PO #</th><th>Type</th><th>Customer</th><th>Item</th><th>Qty</th><th>Date received</th><th>Delivery date</th><th>Status</th><th>${completed ? "Delivered on" : "Approved"}</th><th>Latest remarks</th>
-    </tr></thead><tbody>${list.length ? list.map(row).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : dashF && !completed ? "No purchase orders in this group." : completed ? "No completed purchase orders yet." : me.dept === "Sales and Marketing" ? "No purchase orders yet. Open New PO to create the first one." : "No purchase orders yet."}</td></tr>`}</tbody></table></div>`;
+    </tr></thead><tbody>${list.length ? list.map(p => completed && !isDone(p) ? partRows(p) : row(p)).join("") : `<tr><td colspan="10" class="mu">${t ? "No matching purchase orders." : dashF && !completed ? "No purchase orders in this group." : completed ? "No completed purchase orders or delivered items yet." : me.dept === "Sales and Marketing" ? "No purchase orders yet. Open New PO to create the first one." : "No purchase orders yet."}</td></tr>`}</tbody></table></div>`;
   $("polist").querySelectorAll("tr[data-id]").forEach(c => c.onclick = () => openPO(c.dataset.id));
   $("polist").querySelectorAll("tr[data-po]").forEach(c => c.onclick = () => openPO(c.dataset.po));
   $("polist").querySelectorAll("[data-x]").forEach(b => b.onclick = e => {
