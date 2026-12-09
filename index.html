@@ -478,7 +478,7 @@ service cloud.firestore {
       <div class="panel">
         <div class="row" style="justify-content:flex-start;margin-bottom:10px">
           <input id="s-search" type="search" placeholder="Search PO #, item, customer, status, remarks..." style="flex:1;min-width:200px;max-width:380px;margin:0">
-          <select id="s-flt" class="hide" aria-label="SI / DR filter" style="width:auto;margin:0"><option value="">All deliveries</option><option value="miss">Delivered, no SI/DR yet</option><option value="has">With SI/DR</option></select><span class="mu" id="s-count"></span>
+          <select id="s-flt" class="hide" aria-label="SI / DR filter" style="width:auto;margin:0"><option value="">To do (hides rows with SI &amp; DR)</option><option value="miss">Delivered, no SI/DR yet</option><option value="has">Done: with SI &amp; DR</option><option value="all">All deliveries</option></select><span class="mu" id="s-count"></span>
           <span id="s-print" class="row hide" style="gap:8px;justify-content:flex-start;margin:0"><button type="button" class="ok" id="s-si" disabled>🧾 Add SI / DR</button><span class="mu" id="s-sel"></span><select id="s-paper" aria-label="Paper size" style="width:auto;margin:0"><option value="A4">A4</option><option value="A3">A3</option><option value="A5">A5</option><option value="Letter">Letter (Short bond)</option><option value="Legal">Legal</option><option value="Long">Long bond (8.5 × 13 in)</option></select><select id="s-orient" aria-label="Orientation" style="width:auto;margin:0"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select><button type="button" id="s-go">🖨️ Print</button></span>
         </div>
       </div>
@@ -1445,10 +1445,10 @@ function renderSent() {
   if (!me || me.dept === "Logistics") return;
   const imp = me.dept === "Impex", t = $("s-search").value.trim().toLowerCase();
   const fl = imp ? $("s-flt").value : "";
-  const rows = dels.filter(x => x.sent === true).filter(x => fl === "miss" ? siOk(x) && (!x.si || !x.dr) : fl === "has" ? !!(x.si && x.dr) : true).filter(x => !t || [x.poNumber, x.item, x.deliveryDate, custOf(x), x.status, x.remarks, x.si, x.dr, x.receivedBy].join(" ").toLowerCase().includes(t))
+  const rows = dels.filter(x => x.sent === true).filter(x => fl === "miss" ? siOk(x) && (!x.si || !x.dr) : fl === "has" ? !!(x.si && x.dr) : fl === "all" || !imp ? true : !(siOk(x) && x.si && x.dr)).filter(x => !t || [x.poNumber, x.item, x.deliveryDate, custOf(x), x.status, x.remarks, x.si, x.dr, x.receivedBy].join(" ").toLowerCase().includes(t))
     .sort((a, b) => (b.sentAt?.seconds || 0) - (a.sentAt?.seconds || 0));
   sentShown = rows; $("s-print").classList.toggle("hide", !imp); $("s-ckh").classList.toggle("hide", !imp); $("s-flt").classList.toggle("hide", !imp);
-  [...sPicked].forEach(id => { const x = dels.find(d => d.id === id); if (!x || !siOk(x)) sPicked.delete(id); });
+  [...sPicked].forEach(id => { const x = dels.find(d => d.id === id); if (!x || !siOk(x) || !rows.includes(x)) sPicked.delete(id); });
   $("s-count").textContent = rows.length + (rows.length === 1 ? " delivery" : " deliveries");
   const cols = imp ? 14 : 13;
   $("slist").innerHTML = rows.length ? rows.map(x => `<tr>${imp ? `<td><input type="checkbox" data-s="${x.id}" aria-label="Select delivery"${sPicked.has(x.id) ? " checked" : ""}${siOk(x) ? "" : " disabled"}></td>` : ""}<td>${esc(x.poNumber)}</td><td>${esc(x.item)}</td><td>${esc(x.deliveryDate)}</td>
