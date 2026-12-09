@@ -261,6 +261,9 @@ service cloud.firestore {
       allow update: if ok() && (me().dept == 'IT'
         || (me().dept == 'Logistics' && !locked(resource.data.poId)
             && request.resource.data.poId == resource.data.poId)
+        || (me().dept == 'Impex' && resource.data.get('sent', false) == true && resource.data.status == 'Ready for Delivery'
+            && request.resource.data.status in ['Ready for Delivery', 'Draft']
+            && changed().hasOnly(['impexStatus', 'impexRemarks', 'impexBy', 'impexByName', 'impexAt', 'status', 'sent', 'statusAt']))
         || (me().dept == 'Logistics' && changed().hasOnly(['receivedBy', 'receivedOn', 'receivedSetBy', 'receivedSetAt']))
         || (me().dept == 'Impex' && resource.data.get('sent', false) == true
             && resource.data.status in ['Delivered', 'Partial Delivery']
@@ -466,7 +469,8 @@ service cloud.firestore {
       <div class="panel"><div class="row" style="justify-content:flex-start;margin-bottom:10px">
         <input id="sc-search" type="search" placeholder="Search PO #, item, customer, status..." style="flex:1;min-width:200px;max-width:380px;margin:0">
         <span class="mu" id="sc-count"></span></div>
-        <div class="mu">Deliveries sent by Logistics, grouped by delivery date. A delivery leaves this list once Logistics marks it as Delivered.</div></div>
+        <div class="row" style="justify-content:flex-start;gap:8px;margin-bottom:8px"><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="sc-all" style="width:auto;margin:0"> Select all Ready for Delivery</label><button type="button" class="ok" id="sc-ok" disabled>✔ Approve</button><button type="button" class="no" id="sc-no" disabled>✖ Decline</button><span class="mu" id="sc-sel"></span></div>
+        <div class="mu">Deliveries sent by Logistics, grouped by delivery date. A delivery leaves this list once Logistics marks it as Delivered. A declined delivery goes back to Logistics as Draft.</div></div>
       <div id="sc-list"></div>
     </div>
     <div id="v-sent" class="hide">
@@ -1101,7 +1105,7 @@ async function saveSalesEdit(id) {
 
 // ---------- Logistics: deliveries ----------
 let dels = [], unsubDel = null;
-const DSTAT = ["Delivered", "Draft", "To Ship", "Partial Delivery", "Cancelled"];
+const DSTAT = ["Delivered", "Draft", "To Ship", "Ready for Delivery", "Partial Delivery", "Cancelled"];
 const COUNTS = ["Delivered", "Partial Delivery"];
 // Quantity actually delivered. Older records have no fulfilledQty, so their whole quantity counts.
 const ful = x => COUNTS.includes(x.status) ? Number(x.fulfilledQty ?? x.qty) || 0 : 0;
@@ -1192,18 +1196,21 @@ const leftOf = x => x.status === "Cancelled" ? 0 : Math.max((Number(x.qty) || 0)
 const num = n => (Number(n) || 0).toFixed(2);
 const isDelv = x => x.status === "Delivered" || x.status === "Partial Delivery";
 const sendFields = x => (x.sent ? {} : { sent: true, sentAt: stamp(), sentBy: me.uid, sentByName: me.name });
+const impexLine = x => x.impexStatus === "Pending" && x.status === "Ready for Delivery" ? `<div class="mu">⏳ Awaiting Impex approval</div>`
+  : x.impexStatus === "Approved" ? `<div class="mu">✔ Approved by Impex${x.impexRemarks ? ": " + esc(x.impexRemarks) : ""}</div>`
+  : x.impexStatus === "Declined" && !x.sent ? `<div style="color:var(--no);font-size:12px">✖ Declined by Impex${x.impexRemarks ? ": " + esc(x.impexRemarks) : ""}</div>` : "";
 const recvText = x => x.receivedBy ? `${x.receivedBy}${x.receivedOn ? " · " + x.receivedOn : ""}` : "";
 // Balance left on a PO item after some of it was delivered, with nothing scheduled for it
-const schedQty = l => dels.filter(d => d.poId === l.p.id && d.item === l.item && ["Draft", "To Ship"].includes(d.status)).reduce((a, d) => a + (Number(d.qty) || 0), 0);
+const schedQty = l => dels.filter(d => d.poId === l.p.id && d.item === l.item && ["Draft", "To Ship", "Ready for Delivery"].includes(d.status)).reduce((a, d) => a + (Number(d.qty) || 0), 0);
 const gapOf = l => l.done > 0 ? Math.max(l.left - schedQty(l), 0) : 0;
-const BADGE = { "Delivered": "var(--ok)", "Draft": "var(--mu)", "To Ship": "#1f6fb5", "Partial Delivery": "var(--wa)", "Cancelled": "var(--no)" };
+const BADGE = { "Delivered": "var(--ok)", "Draft": "var(--mu)", "To Ship": "#1f6fb5", "Ready for Delivery": "#0e8a7d", "Partial Delivery": "var(--wa)", "Cancelled": "var(--no)" };
 function renderDels() {
   for (const id of hPicked) if (!dels.some(x => x.id === id && !locked(x.poId))) hPicked.delete(id);
   // The date narrows the list first; the search then looks through every column of what is left
   const dt = $("f-dt").value, words = $("f-q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   shownDels = dels.filter(x => {
     if (dt && x.deliveryDate !== dt) return false;
-    const text = [x.poNumber, x.item, x.deliveryDate, num(x.qty), num(ful(x)), num(leftOf(x)), custOf(x), x.status, x.remarks, x.transport?.vehicle, x.transport?.driver, x.transport?.notes, x.si, x.dr, x.receivedBy].join(" ").toLowerCase();
+    const text = [x.poNumber, x.item, x.deliveryDate, num(x.qty), num(ful(x)), num(leftOf(x)), custOf(x), x.status, x.remarks, x.transport?.vehicle, x.transport?.driver, x.transport?.notes, x.si, x.dr, x.receivedBy, x.impexRemarks].join(" ").toLowerCase();
     return words.every(w => text.includes(w));
   });
   const filtered = dt || words.length;
@@ -1212,7 +1219,7 @@ function renderDels() {
     return `<tr data-r="${x.id}"><td><input type="checkbox" data-h="${x.id}" aria-label="Select delivery"${hPicked.has(x.id) ? " checked" : ""}${locked(x.poId) ? " disabled" : ""}></td>
     <td>${esc(x.poNumber)}</td><td>${esc(x.item)}</td><td>${esc(x.deliveryDate)}</td>
     <td>${num(x.qty)}</td><td>${num(ful(x))}</td><td>${num(leftOf(x))}</td><td>${esc(custOf(x) || "-")}</td>
-    <td><span class="badge" style="background:${BADGE[x.status] || "var(--mu)"}">${esc(x.status)}</span>${x.sent ? `<div class="mu" title="Visible to all accounts">📤 Sent</div>` : ""}${recvText(x) ? `<div class="mu">✔ Received by ${esc(recvText(x))}</div>` : ""}</td>
+    <td><span class="badge" style="background:${BADGE[x.status] || "var(--mu)"}">${esc(x.status)}</span>${x.sent ? `<div class="mu" title="Visible to all accounts">📤 Sent</div>` : ""}${impexLine(x)}${recvText(x) ? `<div class="mu">✔ Received by ${esc(recvText(x))}</div>` : ""}</td>
     <td>${esc(x.remarks || "")}${info ? `<div class="mu">🚚 ${esc(info)}</div>` : ""}</td>
     <td>${locked(x.poId) ? `<span class="mu">🔒 Completed</span>` : ""}<div class="act">${locked(x.poId) ? "" : `<button type="button" data-st="${x.id}">✎<br>Status</button><button type="button" class="tr" data-tr="${x.id}">🚚<br>Transport</button>`}${isDelv(x) ? `<button type="button" data-rc="${x.id}">✍<br>Received</button>` : ""}</div></td></tr>`;
   }).join("") : (delsReady ? `<tr><td colspan="11" class="mu">${filtered ? "No matching deliveries." : "No deliveries yet. They appear here once Logistics schedules a delivery."}</td></tr>` : loadRow(11));
@@ -1315,7 +1322,7 @@ function statusModal(recs) {
       });
       // Guard rails: a delivered row can only go back (or be cancelled) by IT, with a reason; rows with an SI or DR are IT-only
       changes.forEach(({ x }) => {
-        const back = isDelv(x) && ["Draft", "To Ship", "Cancelled"].includes(st);
+        const back = isDelv(x) && ["Draft", "To Ship", "Ready for Delivery", "Cancelled"].includes(st);
         if (back && me.dept !== "IT") throw new Error(`${name(x)}: only IT can move a delivered row back to ${st}.`);
         if ((x.si || x.dr) && st !== x.status && me.dept !== "IT") throw new Error(`${name(x)}: it already has an SI/DR, so only IT can change its status.`);
         if (back && !rm) throw new Error("Enter the reason in Remarks for moving a delivered row back.");
@@ -1325,7 +1332,7 @@ function statusModal(recs) {
       const b = db.batch();
       changes.forEach(({ x, f }) => b.update(db.collection("deliveries").doc(x.id), { status: st, fulfilledQty: f, statusAt: stamp(), ...(one || rm ? { remarks: rm } : {}), ...(isDelv({ status: st }) ? sendFields(x) : {}) }));
       // Partial delivery: schedule the balance as a new Draft delivery (unless one is already open for that row)
-      const bal = st === "Partial Delivery" && $("m-mk")?.checked ? changes.filter(({ x, f }) => f < Number(x.qty) && !dels.some(d => d.balanceOf === x.id && ["Draft", "To Ship"].includes(d.status))) : [];
+      const bal = st === "Partial Delivery" && $("m-mk")?.checked ? changes.filter(({ x, f }) => f < Number(x.qty) && !dels.some(d => d.balanceOf === x.id && ["Draft", "To Ship", "Ready for Delivery"].includes(d.status))) : [];
       bal.forEach(({ x, f }) => b.set(db.collection("deliveries").doc(), { poId: x.poId, poNumber: x.poNumber, item: x.item, orderedQty: x.orderedQty, qty: Number(x.qty) - f, fulfilledQty: 0, deliveryDate: x.deliveryDate, status: "Draft", remarks: `Balance of ${x.qty} (delivered ${f})`, balanceOf: x.id, createdBy: me.uid, createdByName: me.name, createdAt: stamp() }));
       b.set(logRef(), logData("Updated delivery status", changes.map(({ x, f }) => `${x.poNumber} · ${x.item} × ${x.qty}: ${x.status || "-"} → ${st} (delivered ${f})`).join("\n") + (bal.length ? `\nScheduled a Draft balance for ${bal.length} ${bal.length === 1 ? "row" : "rows"}` : "") + (rm ? "\nRemarks: " + rm : "")));
       await b.commit();
@@ -1421,11 +1428,11 @@ $("h-send").onclick = () => {
   if (!fresh.length) { $("herr").textContent = "The selected deliveries were already sent (or are cancelled)."; return; }
   $("herr").textContent = "";
   askModal(fresh.length === 1 ? "Send delivery" : `Send ${fresh.length} deliveries`,
-    fresh.map(x => `${name(x)} (${x.status})`),
-    `<p class="mu">These will show in the Deliveries tab of every account. Their status stays the same.</p>`, "Send", async () => {
+    fresh.map(x => `${name(x)} (${x.status}${["Draft", "To Ship"].includes(x.status) ? " → Ready for Delivery" : ""})`),
+    `<p class="mu">They go to Impex for approval and show in the Deliveries tab of every account. Draft and To Ship ones become Ready for Delivery.</p>`, "Send", async () => {
       const b = db.batch();
-      fresh.forEach(x => b.update(db.collection("deliveries").doc(x.id), { sent: true, sentAt: stamp(), sentBy: me.uid, sentByName: me.name, statusAt: stamp() }));
-      b.set(logRef(), logData("Sent delivery", fresh.map(x => `${name(x)} · ${x.status}`).join("\n")));
+      fresh.forEach(x => b.update(db.collection("deliveries").doc(x.id), { sent: true, sentAt: stamp(), sentBy: me.uid, sentByName: me.name, statusAt: stamp(), ...(["Draft", "To Ship"].includes(x.status) ? { status: "Ready for Delivery", impexStatus: "Pending", impexRemarks: "" } : {}) }));
+      b.set(logRef(), logData("Sent delivery", fresh.map(x => `${name(x)} · ${x.status}${["Draft", "To Ship"].includes(x.status) ? " → Ready for Delivery" : ""}`).join("\n")));
       await b.commit();
       fresh.forEach(x => hPicked.delete(x.id)); renderDels();
     });
@@ -1492,12 +1499,17 @@ $("s-si").onclick = () => {
 };
 $("s-search").oninput = renderSent; $("s-flt").onchange = renderSent;
 // Impex: Delivery Schedule = everything Logistics has sent that is not delivered yet, grouped by delivery date
+const scPicked = new Set();
 const schedOk = x => x.sent === true && x.status !== "Delivered" && x.status !== "Cancelled";
 function renderSched() {
   const el = $("sc-list"); if (!el || !me || me.dept !== "Impex") return;
   const t = $("sc-search").value.trim().toLowerCase(), today = todayStr();
   const rows = dels.filter(schedOk).filter(x => !t || [x.poNumber, x.item, x.deliveryDate, custOf(x), x.status, x.remarks, x.transport?.vehicle, x.transport?.driver].join(" ").toLowerCase().includes(t));
-  $("sc-count").textContent = rows.length + (rows.length === 1 ? " delivery" : " deliveries");
+  [...scPicked].forEach(id => { const x = dels.find(d => d.id === id); if (!x || !schedOk(x) || x.status !== "Ready for Delivery") scPicked.delete(id); });
+  const pend = rows.filter(x => x.status === "Ready for Delivery");
+  $("sc-count").textContent = rows.length + (rows.length === 1 ? " delivery" : " deliveries") + (pend.length ? ` · ${pend.length} ready for review` : "");
+  $("sc-ok").disabled = $("sc-no").disabled = !scPicked.size; $("sc-sel").textContent = scPicked.size ? scPicked.size + " selected" : "";
+  syncAll("sc-all", pend.filter(x => scPicked.has(x.id)).length, pend.length);
   if (!rows.length) { el.innerHTML = `<div class="card mu">${!delsReady ? "Loading…" : t ? "No matching deliveries." : "No scheduled deliveries. Deliveries sent by Logistics appear here until they are delivered."}</div>`; return; }
   const by = new Map();
   rows.sort((a, b) => String(a.deliveryDate).localeCompare(String(b.deliveryDate)) || String(a.poNumber).localeCompare(String(b.poNumber))).forEach(x => { if (!by.has(x.deliveryDate)) by.set(x.deliveryDate, []); by.get(x.deliveryDate).push(x); });
@@ -1505,13 +1517,32 @@ function renderSched() {
   el.innerHTML = [...by].map(([d, list]) => {
     const tag = d === today ? `<span class="chip Approved">Today</span>` : d && d < today ? `<span class="chip Pending">Overdue</span>` : "";
     return `<div class="card" style="overflow-x:auto;margin-bottom:12px"><div class="row" style="justify-content:flex-start;gap:8px;margin-bottom:8px"><b>${day(d)}</b>${tag}<span class="nbadge" title="${list.length} deliveries">${list.length}</span></div>
-      <table class="tbl"><thead><tr><th>PO Number</th><th>Item</th><th>Customer</th><th>Scheduled Quantity</th><th>Remaining Quantity</th><th>Status</th><th>Transport</th><th>Remarks</th><th>Sent on</th></tr></thead><tbody>
-      ${list.map(x => { const tr = x.transport ? [x.transport.vehicle, x.transport.driver].filter(Boolean).join(" · ") : ""; return `<tr><td>${esc(x.poNumber)}</td><td>${esc(x.item)}</td><td>${esc(custOf(x) || "-")}</td><td>${num(x.qty)}</td><td>${num(leftOf(x))}</td>
-        <td><span class="badge" style="background:${BADGE[x.status] || "var(--mu)"}">${esc(x.status)}</span></td><td>${esc(tr || "-")}</td><td>${esc(x.remarks || "")}</td><td>${esc(sentOn(x))}</td></tr>`; }).join("")}
+      <table class="tbl"><thead><tr><th></th><th>PO Number</th><th>Item</th><th>Customer</th><th>Scheduled Quantity</th><th>Remaining Quantity</th><th>Status</th><th>Impex review</th><th>Transport</th><th>Remarks</th><th>Sent on</th></tr></thead><tbody>
+      ${list.map(x => { const tr = x.transport ? [x.transport.vehicle, x.transport.driver].filter(Boolean).join(" · ") : ""; return `<tr><td><input type="checkbox" data-sc="${x.id}" aria-label="Select delivery"${scPicked.has(x.id) ? " checked" : ""}${x.status === "Ready for Delivery" ? "" : " disabled"}></td><td>${esc(x.poNumber)}</td><td>${esc(x.item)}</td><td>${esc(custOf(x) || "-")}</td><td>${num(x.qty)}</td><td>${num(leftOf(x))}</td>
+        <td><span class="badge" style="background:${BADGE[x.status] || "var(--mu)"}">${esc(x.status)}</span></td><td>${x.impexStatus === "Approved" ? `<span class="chip Approved">Approved</span>` : x.status === "Ready for Delivery" ? `<span class="chip Pending">Awaiting approval</span>` : "-"}${x.impexRemarks ? `<div class="mu">${esc(x.impexRemarks)}</div>` : ""}</td><td>${esc(tr || "-")}</td><td>${esc(x.remarks || "")}</td><td>${esc(sentOn(x))}</td></tr>`; }).join("")}
       </tbody></table></div>`;
   }).join("");
 }
 $("sc-search").oninput = renderSched;
+$("sc-list").onchange = e => { const id = e.target.dataset?.sc; if (!id) return; e.target.checked ? scPicked.add(id) : scPicked.delete(id); renderSched(); };
+$("sc-all").onchange = () => { const on = $("sc-all").checked; dels.filter(x => schedOk(x) && x.status === "Ready for Delivery").forEach(x => on ? scPicked.add(x.id) : scPicked.delete(x.id)); renderSched(); };
+// Impex: approve or decline the selected deliveries, with remarks (a decline needs remarks and sends the delivery back to Logistics as Draft)
+function impexReview(approve) {
+  if (me?.dept !== "Impex") return;
+  const recs = dels.filter(x => scPicked.has(x.id) && schedOk(x) && x.status === "Ready for Delivery"); if (!recs.length) return;
+  const name = x => `${x.poNumber} · ${x.item} × ${x.qty}`, word = approve ? "Approve" : "Decline";
+  askModal(`${word} ${recs.length} ${recs.length === 1 ? "delivery" : "deliveries"}?`, recs.map(name),
+    `<label>Remarks${approve ? " (optional)" : " (required)"}</label><textarea id="ix-rm" rows="3" placeholder="${approve ? "Add a note for Logistics" : "Tell Logistics why it is declined"}"></textarea>${approve ? "" : `<p class="mu">Declined deliveries go back to Logistics as Draft and leave this schedule.</p>`}`, word, async () => {
+      const rm = $("ix-rm").value.trim();
+      if (!approve && !rm) throw new Error("Enter the remarks for declining.");
+      const b = db.batch();
+      recs.forEach(x => b.update(db.collection("deliveries").doc(x.id), { impexStatus: approve ? "Approved" : "Declined", impexRemarks: rm, impexBy: me.uid, impexByName: me.name, impexAt: stamp(), statusAt: stamp(), ...(approve ? {} : { status: "Draft", sent: false }) }));
+      b.set(logRef(), logData(approve ? "Impex approved deliveries" : "Impex declined deliveries", recs.map(name).join("\n") + (rm ? "\nRemarks: " + rm : "")));
+      await b.commit();
+      recs.forEach(x => scPicked.delete(x.id));
+    });
+}
+$("sc-ok").onclick = () => impexReview(true); $("sc-no").onclick = () => impexReview(false);
 
 // Impex: print the listed deliveries as Delivery Receipts (one receipt per customer) on the chosen paper size
 // Company details on the form: check these against your printed receipt
